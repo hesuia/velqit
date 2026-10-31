@@ -1,0 +1,417 @@
+//! Win32 backend. A dedicated thread owns the low-level keyboard hook, the registered
+//! hotkeys and the tray icon window, and runs their message loop.
+
+use super::{Event, HotkeyAction};
+use crate::keys;
+use crate::model::Settings;
+use crate::remap::{Action, Engine};
+use crossbeam_channel::Sender;
+use eframe::egui;
+use std::sync::atomic::{AtomicIsize, AtomicU32, Ordering};
+use std::sync::{Mutex, OnceLock};
+use std::time::Duration;
+use windows::Win32::Foundation::*;
+use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::System::Threading::{CreateMutexW, GetCurrentThreadId};
+use windows::Win32::UI::Input::KeyboardAndMouse::*;
+use windows::Win32::UI::Shell::*;
+use windows::Win32::UI::WindowsAndMessaging::*;
+use windows::core::{PCWSTR, w};
+
+/// Marks input we inject so our own hook lets it through. Remap outputs count as keys the
+/// user is holding; temporary modifier adjustments (and pastes) don't.
+const TAG_OUT: usize = 0x5645_4C51; // "VELQ"
+const TAG_TEMP: usize = 0x5645_4C52;
+const WM_APPLY_HOTKEYS: u32 = WM_APP + 1;
+const WM_TRAY: u32 = WM_APP + 2;
+const MENU_OPEN: usize = 1;
+const MENU_QUIT: usize = 2;
+
+static ENGINE: Mutex<Option<Engine>> = Mutex::new(None);
+static CAPTURE: Mutex<Option<Capture>> = Mutex::new(None);
+static PREV_WINDOW: AtomicIsize = AtomicIsize::new(0);
+static TRAY_HWND: AtomicIsize = AtomicIsize::new(0);
+static EVENTS: OnceLock<(Sender<Event>, egui::Context)> = OnceLock::new();
+/// Hotkeys waiting to be (re)registered by the platform thread, and the resulting errors.
+static PENDING_HOTKEYS: Mutex<Vec<(HotkeyAction, String)>> = Mutex::new(Vec::new());
+static HOTKEY_ERRORS: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+/// Records a key combination for the remap editor. Keys are swallowed while recording.
+#[derive(Default)]
+struct Capture {
+    keys: Vec<u16>,
+    held: Vec<u16>,
+    done: bool,
+}
+
+impl Capture {
+    fn feed(&mut self, vk: u16, down: bool) {
+        if self.done {
+            return;
+        }
+        if down {
+            if !self.held.contains(&vk) {
+                self.held.push(vk);
+                self.keys.retain(|&k| k != vk);
+                self.keys.push(vk);
+            }
+        } else {
+            self.held.retain(|&k| k != vk);
+            // Ignore releases of keys that were already down when recording started.
+            self.done = self.held.is_empty() && !self.keys.is_empty();
+        }
+    }
+}
+
+pub struct Platform {
+    thread_id: AtomicU32,
+}
+
+fn emit(ev: Event) {
+    if let Some((tx, ctx)) = EVENTS.get() {
+        let _ = tx.send(ev);
+        ctx.request_repaint();
+    }
+}
+
+impl Platform {
+    /// Must be called on the main thread after the event loop has been created.
+    pub fn start(ctx: egui::Context, tx: Sender<Event>) -> Self {
+        let _ = EVENTS.set((tx, ctx));
+        unregister_raw_input();
+        let (id_tx, id_rx) = std::sync::mpsc::channel();
+        std::thread::Builder::new()
+            .name("velqit-platform".into())
+            .spawn(move || unsafe { platform_thread(id_tx) })
+            .expect("spawn platform thread");
+        let thread_id = id_rx.recv().unwrap_or(0);
+        Platform { thread_id: AtomicU32::new(thread_id) }
+    }
+
+    pub fn apply(&self, settings: &Settings) -> Vec<String> {
+        let mut errors = ENGINE.lock().unwrap().get_or_insert_with(Engine::new).set_rules(&settings.remaps);
+
+        let hk = &settings.hotkeys;
+        *PENDING_HOTKEYS.lock().unwrap() = vec![
+            (HotkeyAction::Clipboard, hk.clipboard.clone()),
+            (HotkeyAction::Snippets, hk.snippets.clone()),
+            (HotkeyAction::NewNote, hk.new_note.clone()),
+        ];
+        // Hotkeys belong to the thread that registers them, so let the platform thread do it
+        // and wait briefly for its result.
+        HOTKEY_ERRORS.lock().unwrap().clear();
+        let tid = self.thread_id.load(Ordering::Relaxed);
+        unsafe {
+            let _ = PostThreadMessageW(tid, WM_APPLY_HOTKEYS, WPARAM(0), LPARAM(0));
+        }
+        for _ in 0..50 {
+            if PENDING_HOTKEYS.lock().unwrap().is_empty() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        errors.extend(HOTKEY_ERRORS.lock().unwrap().drain(..));
+        errors
+    }
+
+    /// Switches back to the window that was active before our hotkey, and sends Ctrl+V.
+    pub fn paste_to_previous(&self) {
+        let prev = PREV_WINDOW.load(Ordering::Relaxed);
+        std::thread::spawn(move || unsafe {
+            std::thread::sleep(Duration::from_millis(120));
+            if prev != 0 {
+                let _ = SetForegroundWindow(HWND(prev as _));
+                std::thread::sleep(Duration::from_millis(80));
+            }
+            let v = b'V' as u16;
+            send(&[
+                Action::Temp(VK_LCONTROL.0, true),
+                Action::Temp(v, true),
+                Action::Temp(v, false),
+                Action::Temp(VK_LCONTROL.0, false),
+            ]);
+        });
+    }
+
+    pub fn start_capture(&self) {
+        *CAPTURE.lock().unwrap() = Some(Capture::default());
+    }
+
+    pub fn cancel_capture(&self) {
+        *CAPTURE.lock().unwrap() = None;
+    }
+
+    /// Returns the recorded keys once every captured key has been released.
+    pub fn poll_capture(&self) -> Option<Vec<u16>> {
+        let mut cap = CAPTURE.lock().unwrap();
+        if cap.as_ref().is_some_and(|c| c.done) {
+            return cap.take().map(|c| c.keys);
+        }
+        None
+    }
+
+    pub fn shutdown(&self) {
+        unsafe {
+            let hwnd = TRAY_HWND.load(Ordering::Relaxed);
+            if hwnd != 0 {
+                let nid = tray_data(HWND(hwnd as _));
+                let _ = Shell_NotifyIconW(NIM_DELETE, &nid);
+            }
+            let _ = PostThreadMessageW(self.thread_id.load(Ordering::Relaxed), WM_QUIT, WPARAM(0), LPARAM(0));
+        }
+    }
+}
+
+/// True if the current clipboard content asked to be excluded from history (e.g. passwords).
+pub fn clipboard_is_sensitive() -> bool {
+    unsafe {
+        use windows::Win32::System::DataExchange::{IsClipboardFormatAvailable, RegisterClipboardFormatW};
+        let fmt = RegisterClipboardFormatW(w!("ExcludeClipboardContentFromMonitorProcessing"));
+        fmt != 0 && IsClipboardFormatAvailable(fmt).is_ok()
+    }
+}
+
+/// Returns false if another instance is already running.
+pub fn ensure_single_instance() -> bool {
+    unsafe {
+        // Intentionally leaked: the mutex must live as long as the process.
+        let _ = CreateMutexW(None, true, w!("Local\\velqit-single-instance"));
+        GetLastError() != ERROR_ALREADY_EXISTS
+    }
+}
+
+/// winit registers the process for raw keyboard/mouse input, which stops our low-level
+/// keyboard hook from being called. egui only uses window messages, so drop the registration.
+fn unregister_raw_input() {
+    use windows::Win32::UI::Input::{RAWINPUTDEVICE, RIDEV_REMOVE, RegisterRawInputDevices};
+    let devices = [2u16, 6].map(|usage| RAWINPUTDEVICE {
+        usUsagePage: 1, // generic desktop: 2 = mouse, 6 = keyboard
+        usUsage: usage,
+        dwFlags: RIDEV_REMOVE,
+        hwndTarget: HWND::default(),
+    });
+    if let Err(e) = unsafe { RegisterRawInputDevices(&devices, size_of::<RAWINPUTDEVICE>() as u32) } {
+        eprintln!("failed to unregister raw input: {e}");
+    }
+}
+
+fn send(actions: &[Action]) {
+    if actions.is_empty() {
+        return;
+    }
+    let inputs: Vec<INPUT> = actions
+        .iter()
+        .map(|&a| match a {
+            Action::Out(vk, down) => key_input(vk, down, TAG_OUT),
+            Action::Temp(vk, down) => key_input(vk, down, TAG_TEMP),
+        })
+        .collect();
+    unsafe { SendInput(&inputs, size_of::<INPUT>() as i32) };
+}
+
+fn key_input(vk: u16, down: bool, tag: usize) -> INPUT {
+    let mut flags = KEYBD_EVENT_FLAGS(0);
+    if !down {
+        flags |= KEYEVENTF_KEYUP;
+    }
+    if keys::is_extended(vk) {
+        flags |= KEYEVENTF_EXTENDEDKEY;
+    }
+    let scan = unsafe { MapVirtualKeyW(vk as u32, MAPVK_VK_TO_VSC) } as u16;
+    INPUT {
+        r#type: INPUT_KEYBOARD,
+        Anonymous: INPUT_0 {
+            ki: KEYBDINPUT {
+                wVk: VIRTUAL_KEY(vk),
+                wScan: scan,
+                dwFlags: flags,
+                time: 0,
+                dwExtraInfo: tag,
+            },
+        },
+    }
+}
+
+unsafe extern "system" fn keyboard_hook(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    unsafe {
+        if code == HC_ACTION as i32 {
+            let info = &*(lparam.0 as *const KBDLLHOOKSTRUCT);
+            let vk = (info.vkCode & 0xFF) as u16;
+            let down = matches!(wparam.0 as u32, WM_KEYDOWN | WM_SYSKEYDOWN);
+            // The lock is released before injecting: SendInput may re-enter this hook.
+            let actions = match info.dwExtraInfo {
+                TAG_TEMP => None,
+                TAG_OUT => {
+                    if let Some(e) = ENGINE.lock().unwrap().as_mut() {
+                        e.observe(vk, down);
+                    }
+                    None
+                }
+                _ => {
+                    if let Some(cap) = CAPTURE.lock().unwrap().as_mut() {
+                        cap.feed(vk, down);
+                        if let Some((_, ctx)) = EVENTS.get() {
+                            ctx.request_repaint();
+                        }
+                        return LRESULT(1);
+                    }
+                    ENGINE.lock().unwrap().as_mut().and_then(|e| e.handle(vk, down))
+                }
+            };
+            if let Some(actions) = actions {
+                send(&actions);
+                return LRESULT(1);
+            }
+        }
+        CallNextHookEx(None, code, wparam, lparam)
+    }
+}
+
+fn tray_data(hwnd: HWND) -> NOTIFYICONDATAW {
+    let mut nid = NOTIFYICONDATAW {
+        cbSize: size_of::<NOTIFYICONDATAW>() as u32,
+        hWnd: hwnd,
+        uID: 1,
+        uFlags: NIF_ICON | NIF_MESSAGE | NIF_TIP,
+        uCallbackMessage: WM_TRAY,
+        hIcon: unsafe { LoadIconW(None, IDI_APPLICATION).unwrap_or_default() },
+        ..Default::default()
+    };
+    for (dst, src) in nid.szTip.iter_mut().zip("velqit".encode_utf16()) {
+        *dst = src;
+    }
+    nid
+}
+
+unsafe extern "system" fn tray_wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    unsafe {
+        if msg == WM_TRAY {
+            match (lparam.0 & 0xFFFF) as u32 {
+                WM_LBUTTONUP => emit(Event::TrayOpen),
+                WM_RBUTTONUP => {
+                    let menu = CreatePopupMenu().unwrap();
+                    let _ = AppendMenuW(menu, MF_STRING, MENU_OPEN, w!("開く"));
+                    let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
+                    let _ = AppendMenuW(menu, MF_STRING, MENU_QUIT, w!("終了"));
+                    let mut pt = POINT::default();
+                    let _ = GetCursorPos(&mut pt);
+                    // Required so the menu closes when clicking elsewhere.
+                    let _ = SetForegroundWindow(hwnd);
+                    let cmd = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_RIGHTBUTTON, pt.x, pt.y, None, hwnd, None);
+                    let _ = DestroyMenu(menu);
+                    match cmd.0 as usize {
+                        MENU_OPEN => emit(Event::TrayOpen),
+                        MENU_QUIT => emit(Event::TrayQuit),
+                        _ => {}
+                    }
+                }
+                _ => {}
+            }
+            return LRESULT(0);
+        }
+        DefWindowProcW(hwnd, msg, wparam, lparam)
+    }
+}
+
+unsafe fn create_tray() -> Option<HWND> {
+    unsafe {
+        let instance: HINSTANCE = GetModuleHandleW(None).ok()?.into();
+        let class = WNDCLASSW {
+            lpfnWndProc: Some(tray_wndproc),
+            hInstance: instance,
+            lpszClassName: w!("VelqitTray"),
+            ..Default::default()
+        };
+        RegisterClassW(&class);
+        let hwnd = CreateWindowExW(
+            WINDOW_EX_STYLE(0),
+            w!("VelqitTray"),
+            w!("velqit"),
+            WINDOW_STYLE(0),
+            0, 0, 0, 0,
+            None, None, Some(instance), None,
+        )
+        .ok()?;
+        let nid = tray_data(hwnd);
+        if !Shell_NotifyIconW(NIM_ADD, &nid).as_bool() {
+            return None;
+        }
+        TRAY_HWND.store(hwnd.0 as isize, Ordering::Relaxed);
+        Some(hwnd)
+    }
+}
+
+unsafe fn register_hotkeys(registered: &mut Vec<i32>) {
+    unsafe {
+        for id in registered.drain(..) {
+            let _ = UnregisterHotKey(None, id);
+        }
+        // Lock errors before draining `pending`: `apply` waits for `pending` to be empty and then
+        // reads errors, which must block until we're done.
+        let mut errors = HOTKEY_ERRORS.lock().unwrap();
+        let pending = std::mem::take(&mut *PENDING_HOTKEYS.lock().unwrap());
+        for (action, text) in pending {
+            if text.trim().is_empty() {
+                continue;
+            }
+            let (m, vk) = match keys::parse_hotkey(&text) {
+                Ok(v) => v,
+                Err(e) => {
+                    errors.push(e);
+                    continue;
+                }
+            };
+            let mut mods = MOD_NOREPEAT;
+            if m.ctrl { mods |= MOD_CONTROL; }
+            if m.alt { mods |= MOD_ALT; }
+            if m.shift { mods |= MOD_SHIFT; }
+            if m.win { mods |= MOD_WIN; }
+            let id = action as i32 + 1;
+            if RegisterHotKey(None, id, mods, vk as u32).is_ok() {
+                registered.push(id);
+            } else {
+                errors.push(format!("ホットキー '{text}' を登録できません (他のアプリが使用中の可能性)"));
+            }
+        }
+    }
+}
+
+unsafe fn platform_thread(id_tx: std::sync::mpsc::Sender<u32>) {
+    unsafe {
+        // Make sure the thread has a message queue before anyone posts to it.
+        let mut msg = MSG::default();
+        let _ = PeekMessageW(&mut msg, None, WM_USER, WM_USER, PM_NOREMOVE);
+        let _ = id_tx.send(GetCurrentThreadId());
+
+        let module = GetModuleHandleW(None).ok().map(HINSTANCE::from);
+        let hook = SetWindowsHookExW(WH_KEYBOARD_LL, Some(keyboard_hook), module, 0);
+        if hook.is_err() {
+            eprintln!("keyboard hook failed: {hook:?}");
+        }
+        let _tray = create_tray();
+        let mut registered = Vec::new();
+
+        while GetMessageW(&mut msg, None, 0, 0).as_bool() {
+            match msg.message {
+                WM_HOTKEY => {
+                    PREV_WINDOW.store(GetForegroundWindow().0 as isize, Ordering::Relaxed);
+                    let action = match msg.wParam.0 {
+                        1 => HotkeyAction::Clipboard,
+                        2 => HotkeyAction::Snippets,
+                        _ => HotkeyAction::NewNote,
+                    };
+                    emit(Event::Hotkey(action));
+                }
+                WM_APPLY_HOTKEYS => register_hotkeys(&mut registered),
+                _ => {
+                    let _ = TranslateMessage(&msg);
+                    DispatchMessageW(&msg);
+                }
+            }
+        }
+        if let Ok(h) = hook {
+            let _ = UnhookWindowsHookEx(h);
+        }
+    }
+}
+

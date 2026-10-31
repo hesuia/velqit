@@ -1,0 +1,38 @@
+//! Fallback for platforms without a native backend yet (Linux support is planned).
+
+use super::Event;
+use crate::model::Settings;
+use crossbeam_channel::Sender;
+
+pub struct Platform;
+
+impl Platform {
+    pub fn start(_ctx: eframe::egui::Context, _tx: Sender<Event>) -> Self {
+        Platform
+    }
+
+    /// Applies hotkeys and remaps; returns human-readable errors.
+    pub fn apply(&self, _settings: &Settings) -> Vec<String> {
+        vec!["このOSではホットキーとキーリマップは未対応です".into()]
+    }
+
+    pub fn paste_to_previous(&self) {}
+
+    pub fn start_capture(&self) {}
+
+    pub fn cancel_capture(&self) {}
+
+    pub fn poll_capture(&self) -> Option<Vec<u16>> {
+        None
+    }
+
+    pub fn shutdown(&self) {}
+}
+
+pub fn clipboard_is_sensitive() -> bool {
+    false
+}
+
+pub fn ensure_single_instance() -> bool {
+    true
+}
