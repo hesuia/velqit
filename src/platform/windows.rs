@@ -3,7 +3,7 @@
 
 use super::{Event, HotkeyAction};
 use crate::keys;
-use crate::model::Settings;
+use crate::model::{Settings, Source};
 use crate::remap::{Action, Engine};
 use crossbeam_channel::Sender;
 use eframe::egui;
@@ -171,18 +171,44 @@ pub fn clipboard_is_sensitive() -> bool {
     }
 }
 
-/// Executable name (lower case) of the app that owns the clipboard, if known.
-pub fn clipboard_source_exe() -> Option<String> {
+/// The app that put the current content on the clipboard, and its window title.
+///
+/// The clipboard owner is usually a hidden window, so the title comes from the foreground
+/// window when it belongs to the same process. Without an owner, the foreground window is used.
+pub fn clipboard_source() -> Source {
     use windows::Win32::System::DataExchange::GetClipboardOwner;
+    unsafe {
+        let fg = GetForegroundWindow();
+        let fg_pid = window_pid(fg);
+        let owner_pid = GetClipboardOwner().ok().map(window_pid).filter(|&p| p != 0);
+        let Some(pid) = owner_pid.or((fg_pid != 0).then_some(fg_pid)) else {
+            return Source::default();
+        };
+        let title = if pid == fg_pid { window_title(fg) } else { String::new() };
+        Source { app: process_exe(pid).unwrap_or_default(), title }
+    }
+}
+
+fn window_pid(hwnd: HWND) -> u32 {
+    let mut pid = 0u32;
+    if !hwnd.is_invalid() {
+        unsafe { GetWindowThreadProcessId(hwnd, Some(&mut pid)) };
+    }
+    pid
+}
+
+fn window_title(hwnd: HWND) -> String {
+    let mut buf = [0u16; 512];
+    let len = unsafe { GetWindowTextW(hwnd, &mut buf) }.max(0) as usize;
+    let title = String::from_utf16_lossy(&buf[..len.min(buf.len())]);
+    title.trim().chars().take(200).collect()
+}
+
+/// Executable name (lower case) of a process.
+fn process_exe(pid: u32) -> Option<String> {
     use windows::Win32::System::Threading::{OpenProcess, PROCESS_NAME_FORMAT, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW};
     use windows::core::PWSTR;
     unsafe {
-        let hwnd = GetClipboardOwner().ok()?;
-        let mut pid = 0u32;
-        GetWindowThreadProcessId(hwnd, Some(&mut pid));
-        if pid == 0 {
-            return None;
-        }
         let process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()?;
         let mut buf = [0u16; 520];
         let mut len = buf.len() as u32;

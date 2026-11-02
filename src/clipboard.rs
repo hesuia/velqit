@@ -3,7 +3,7 @@
 //! On Windows the platform thread calls [`notify`] on `WM_CLIPBOARDUPDATE`, so changes are picked
 //! up immediately; the timeout only guards against a missed notification. Other platforms poll.
 
-use crate::model::{ClipEntry, ClipKind, Settings};
+use crate::model::{ClipEntry, ClipKind, Settings, Source};
 use crossbeam_channel::Sender;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, OnceLock, RwLock};
@@ -15,9 +15,11 @@ static EXCLUDED: RwLock<Vec<String>> = RwLock::new(Vec::new());
 static LAST_SOURCE: Mutex<String> = Mutex::new(String::new());
 
 /// Something new on the clipboard, ready to be added to the history.
-pub enum ClipItem {
-    Text(String),
-    Files(Vec<String>),
+pub struct ClipItem {
+    pub kind: ClipKind,
+    /// For files, one path per line.
+    pub text: String,
+    pub source: Source,
 }
 
 /// Tells the watcher that the clipboard content changed.
@@ -99,19 +101,20 @@ pub fn spawn_watcher(tx: Sender<ClipItem>, ctx: eframe::egui::Context) {
                 if fingerprint != last {
                     last = fingerprint;
                     // Password managers mark secrets so that history tools skip them.
-                    let source = crate::platform::clipboard_source_exe().unwrap_or_default();
+                    let source = crate::platform::clipboard_source();
                     if let Ok(mut s) = LAST_SOURCE.lock()
-                        && !source.is_empty()
+                        && !source.app.is_empty()
                     {
-                        s.clone_from(&source);
+                        s.clone_from(&source.app);
                     }
-                    if !crate::platform::clipboard_is_sensitive() && !is_excluded(&source) {
+                    if !crate::platform::clipboard_is_sensitive() && !is_excluded(&source.app) {
                         let item = match read {
-                            Read::Text(t) if !t.trim().is_empty() => Some(ClipItem::Text(t)),
-                            Read::Files(f) => Some(ClipItem::Files(f)),
+                            Read::Text(t) if !t.trim().is_empty() => Some((ClipKind::Text, t)),
+                            Read::Files(f) => Some((ClipKind::Files, f.join("\n"))),
                             _ => None,
                         };
-                        if let Some(item) = item {
+                        if let Some((kind, text)) = item {
+                            let item = ClipItem { kind, text, source };
                             if tx.send(item).is_err() {
                                 return;
                             }

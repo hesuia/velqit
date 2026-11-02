@@ -1,6 +1,6 @@
 use crate::clipboard::{self, ClipItem};
 use crate::keys;
-use crate::model::{self, ClipEntry, ClipKind, Data, Hotkeys, Note, RemapRule, Snippet};
+use crate::model::{self, ClipEntry, ClipFilter, ClipKind, Data, Hotkeys, Note, Period, RemapRule, Snippet, Source, VELQIT};
 use crate::remap;
 use crate::platform::{self, Event, HotkeyAction, Platform};
 use crossbeam_channel::Receiver;
@@ -17,6 +17,45 @@ enum Tab {
     Settings,
 }
 
+#[derive(Clone, Copy, PartialEq)]
+enum SnippetSort {
+    Name,
+    Updated,
+    MostUsed,
+    RecentlyUsed,
+}
+
+impl SnippetSort {
+    const ALL: [SnippetSort; 4] = [SnippetSort::Name, SnippetSort::Updated, SnippetSort::MostUsed, SnippetSort::RecentlyUsed];
+
+    fn label(self) -> &'static str {
+        match self {
+            SnippetSort::Name => "名前順",
+            SnippetSort::Updated => "更新順",
+            SnippetSort::MostUsed => "よく使う順",
+            SnippetSort::RecentlyUsed => "最近使った順",
+        }
+    }
+}
+
+/// A history entry being edited, identified by its text when editing started.
+struct ClipEdit {
+    kind: ClipKind,
+    before: String,
+    buf: String,
+}
+
+enum DetailAction {
+    Choose,
+    Edit,
+    SaveEdit,
+    CancelEdit,
+    Revert,
+    ToSnippet,
+    ToNote,
+    FilterApp,
+}
+
 pub struct VelqitApp {
     data: Data,
     dirty: bool,
@@ -30,6 +69,13 @@ pub struct VelqitApp {
     search: String,
     selected: usize,
     focus_search: bool,
+    clip_filter: ClipFilter,
+    show_detail: bool,
+    clip_edit: Option<ClipEdit>,
+    /// What velqit itself last put on the clipboard, so the watcher's echo is not counted again.
+    self_set: Option<(ClipKind, String)>,
+    snippet_sort: SnippetSort,
+    note_period: Period,
     snippet_sel: Option<usize>,
     note_sel: Option<u64>,
     focus_note: bool,
@@ -67,6 +113,12 @@ impl VelqitApp {
             search: String::new(),
             selected: 0,
             focus_search: true,
+            clip_filter: ClipFilter::default(),
+            show_detail: true,
+            clip_edit: None,
+            self_set: None,
+            snippet_sort: SnippetSort::Name,
+            note_period: Period::All,
             snippet_sel: None,
             note_sel: None,
             focus_note: false,
@@ -87,14 +139,22 @@ impl VelqitApp {
     }
 
     fn show(&mut self, ctx: &egui::Context, tab: Tab) {
+        self.go(tab);
+        // A hotkey should always show the newest items.
+        self.clip_filter = ClipFilter::default();
+        ctx.send_viewport_cmd(ViewportCommand::Visible(true));
+        ctx.send_viewport_cmd(ViewportCommand::Minimized(false));
+        ctx.send_viewport_cmd(ViewportCommand::Focus);
+    }
+
+    /// Switches tabs inside the window.
+    fn go(&mut self, tab: Tab) {
         self.stop_capture();
         self.tab = tab;
         self.search.clear();
         self.selected = 0;
         self.focus_search = true;
-        ctx.send_viewport_cmd(ViewportCommand::Visible(true));
-        ctx.send_viewport_cmd(ViewportCommand::Minimized(false));
-        ctx.send_viewport_cmd(ViewportCommand::Focus);
+        self.clip_edit = None;
     }
 
     fn hide(&mut self, ctx: &egui::Context) {
@@ -110,8 +170,12 @@ impl VelqitApp {
     }
 
     /// Puts text on the clipboard and, if enabled, pastes it into the previous window.
-    fn choose(&mut self, ctx: &egui::Context, text: String) {
-        let entry = ClipEntry { text, time: model::now(), pinned: false, kind: ClipKind::Text };
+    fn choose_snippet(&mut self, ctx: &egui::Context, i: usize) {
+        let s = &mut self.data.snippets[i];
+        s.last_used = model::now();
+        s.uses = s.uses.saturating_add(1);
+        let source = Source::new(VELQIT, format!("スニペット「{}」", s.name));
+        let entry = ClipEntry::new(ClipKind::Text, s.body.clone(), source);
         self.choose_entry(ctx, entry);
     }
 
@@ -120,7 +184,9 @@ impl VelqitApp {
             self.status = format!("クリップボードに書き込めません: {e}");
             return;
         }
-        self.data.push_item(entry.kind, entry.text);
+        self.self_set = Some((entry.kind, entry.text.clone()));
+        // A reused history entry carries its own source, so its origin is kept.
+        self.data.push_item(entry.kind, entry.text, entry.source);
         self.dirty = true;
         if self.data.settings.paste_after_select {
             self.hide(ctx);
@@ -133,7 +199,7 @@ impl VelqitApp {
     fn new_note(&mut self) {
         let id = self.data.notes.iter().map(|n| n.id).max().unwrap_or(0) + 1;
         let t = model::now();
-        self.data.notes.push(Note { id, title: String::new(), body: String::new(), created: t, updated: t, pinned: false });
+        self.data.notes.push(Note { id, title: String::new(), body: String::new(), created: t, updated: t, pinned: false, source: Source::default() });
         self.note_sel = Some(id);
         self.focus_note = true;
         self.dirty = true;
@@ -151,84 +217,283 @@ impl VelqitApp {
 
     fn clipboard_tab(&mut self, ui: &mut egui::Ui) {
         let ctx = ui.ctx().clone();
-        let search = ui.add(egui::TextEdit::singleline(&mut self.search).hint_text("検索…").desired_width(f32::INFINITY));
+        let search = ui.add(
+            egui::TextEdit::singleline(&mut self.search)
+                .hint_text("本文・ウィンドウ名で検索…")
+                .desired_width(f32::INFINITY),
+        );
         if std::mem::take(&mut self.focus_search) {
             search.request_focus();
         }
-        if search.changed() {
+        let before = self.clip_filter.clone();
+        self.clip_filter.query.clone_from(&self.search);
+        self.filter_bar(ui);
+        if self.clip_filter != before {
             self.selected = 0;
         }
 
-        let q = self.search.to_lowercase();
-        let mut items: Vec<usize> = (0..self.data.history.len())
-            .filter(|&i| q.is_empty() || self.data.history[i].text.to_lowercase().contains(&q))
-            .collect();
+        let now = model::now();
+        let mut items: Vec<usize> =
+            (0..self.data.history.len()).filter(|&i| self.clip_filter.matches(&self.data.history[i], now)).collect();
         items.sort_by_key(|&i| !self.data.history[i].pinned);
+        self.selected = self.selected.min(items.len().saturating_sub(1));
 
-        let enter = list_keys(ui, &mut self.selected, items.len());
-        if enter && let Some(&i) = items.get(self.selected) {
-            let entry = self.data.history[i].clone();
-            self.choose_entry(&ctx, entry);
-            return;
+        if self.clip_edit.is_none() && (search.has_focus() || !ctx.egui_wants_keyboard_input()) {
+            let enter = list_keys(ui, &mut self.selected, items.len());
+            if enter && let Some(&i) = items.get(self.selected) {
+                let entry = self.data.history[i].clone();
+                self.choose_entry(&ctx, entry);
+                return;
+            }
         }
-
         ui.separator();
-        let mut chosen = None;
-        let mut remove = None;
-        egui::ScrollArea::vertical().auto_shrink(false).max_height(ui.available_height() - 30.0).show(ui, |ui| {
-            if items.is_empty() {
-                ui.weak("履歴はまだありません。何かをコピーするとここに表示されます。");
-            }
-            for (row, &i) in items.iter().enumerate() {
-                let e = &mut self.data.history[i];
-                ui.horizontal(|ui| {
-                    if ui.selectable_label(e.pinned, if e.pinned { "★" } else { "☆" }).on_hover_text("ピン留め").clicked() {
-                        e.pinned = !e.pinned;
-                        self.dirty = true;
-                    }
-                    if ui.small_button("×").on_hover_text("削除").clicked() {
-                        remove = Some(i);
-                    }
-                    ui.weak(model::ago(e.time));
-                    let label = match e.kind {
-                        ClipKind::Files => format!("[ファイル] {}", preview(&e.text, 300)),
-                        _ => preview(&e.text, 300),
-                    };
-                    let r = ui.add(egui::Button::selectable(row == self.selected, label).truncate());
-                    if row == self.selected {
-                        r.scroll_to_me(None);
-                    }
-                    if r.on_hover_text(preview(&e.text, 2000)).clicked() {
-                        chosen = Some(e.clone());
-                    }
-                });
-            }
-        });
-        if let Some(i) = remove {
-            self.data.history.remove(i);
-            self.dirty = true;
+
+        let current = items.get(self.selected).copied();
+        if self.show_detail {
+            egui::Panel::right("clip_detail").resizable(true).default_size(280.0).show(ui, |ui| {
+                self.clip_detail(ui, current);
+            });
         }
-        if let Some(entry) = chosen {
-            self.choose_entry(&ctx, entry);
-        }
-        ui.horizontal(|ui| {
-            ui.weak(format!("{} 件", self.data.history.len()));
-            if ui.button("ピン以外をすべて削除").clicked() {
-                self.data.history.retain(|e| e.pinned);
+
+        egui::CentralPanel::default_margins().show(ui, |ui| {
+            let mut chosen = None;
+            let mut remove = None;
+            egui::ScrollArea::vertical().auto_shrink(false).max_height(ui.available_height() - 30.0).show(ui, |ui| {
+                if items.is_empty() {
+                    if self.data.history.is_empty() {
+                        ui.weak("履歴はまだありません。何かをコピーするとここに表示されます。");
+                    } else {
+                        ui.weak("条件に合う履歴はありません。");
+                    }
+                }
+                for (row, &i) in items.iter().enumerate() {
+                    let e = &mut self.data.history[i];
+                    ui.horizontal(|ui| {
+                        if ui.selectable_label(e.pinned, if e.pinned { "★" } else { "☆" }).on_hover_text("ピン留め").clicked() {
+                            e.pinned = !e.pinned;
+                            self.dirty = true;
+                        }
+                        if ui.small_button("×").on_hover_text("削除").clicked() {
+                            remove = Some(i);
+                        }
+                        ui.weak(model::ago(e.time));
+                        if !e.source.app.is_empty() {
+                            ui.weak(app_label(&e.source.app));
+                        }
+                        if e.edited.is_some() {
+                            ui.colored_label(ui.visuals().warn_fg_color, "編集");
+                        }
+                        let label = match e.kind {
+                            ClipKind::Files => format!("[ファイル] {}", preview(&e.text, 300)),
+                            _ => preview(&e.text, 300),
+                        };
+                        let r = ui.add(egui::Button::selectable(row == self.selected, label).truncate());
+                        if row == self.selected {
+                            r.scroll_to_me(None);
+                        }
+                        let r = r.on_hover_text(format!("{}\n\n{}", preview(&e.text, 2000), entry_meta(e)));
+                        if r.double_clicked() || (r.clicked() && !self.show_detail) {
+                            chosen = Some(e.clone());
+                        } else if r.clicked() {
+                            self.selected = row;
+                        }
+                    });
+                }
+            });
+            if let Some(i) = remove {
+                self.data.history.remove(i);
                 self.dirty = true;
             }
+            if let Some(entry) = chosen {
+                self.choose_entry(&ctx, entry);
+            }
+            ui.horizontal(|ui| {
+                ui.weak(format!("{} / {} 件", items.len(), self.data.history.len()));
+                if ui.button("ピン以外をすべて削除").clicked() {
+                    self.data.history.retain(|e| e.pinned);
+                    self.dirty = true;
+                }
+                if ui.checkbox(&mut self.show_detail, "詳細を表示").on_hover_text("オフにするとクリック1回で貼り付け").changed() {
+                    self.clip_edit = None;
+                }
+            });
         });
+    }
+
+    fn filter_bar(&mut self, ui: &mut egui::Ui) {
+        let apps = self.data.history_apps();
+        let f = &mut self.clip_filter;
+        ui.horizontal_wrapped(|ui| {
+            let kind_label = |k: Option<ClipKind>| match k {
+                None => "すべての種類",
+                Some(ClipKind::Text) => "テキスト",
+                Some(ClipKind::Files) => "ファイル",
+            };
+            egui::ComboBox::from_id_salt("filter_kind").selected_text(kind_label(f.kind)).show_ui(ui, |ui| {
+                for k in [None, Some(ClipKind::Text), Some(ClipKind::Files)] {
+                    ui.selectable_value(&mut f.kind, k, kind_label(k));
+                }
+            });
+            let app_text = match &f.app {
+                None => "すべてのコピー元".to_string(),
+                Some(a) => app_label(a),
+            };
+            egui::ComboBox::from_id_salt("filter_app").selected_text(app_text).show_ui(ui, |ui| {
+                ui.selectable_value(&mut f.app, None, "すべてのコピー元");
+                for (a, n) in &apps {
+                    ui.selectable_value(&mut f.app, Some(a.clone()), format!("{}（{n}）", app_label(a)));
+                }
+            });
+            egui::ComboBox::from_id_salt("filter_period").selected_text(f.period.label()).show_ui(ui, |ui| {
+                for p in Period::ALL {
+                    ui.selectable_value(&mut f.period, p, p.label());
+                }
+            });
+            ui.checkbox(&mut f.pinned_only, "ピンのみ");
+            ui.checkbox(&mut f.edited_only, "編集済みのみ");
+            if f.is_active() && ui.small_button("解除").clicked() {
+                *f = ClipFilter { query: f.query.clone(), ..Default::default() };
+            }
+        });
+    }
+
+    /// Metadata, editing and conversions for the selected history entry.
+    fn clip_detail(&mut self, ui: &mut egui::Ui, current: Option<usize>) {
+        let ctx = ui.ctx().clone();
+        // An edit belongs to the entry it started on; drop it if the selection moved away.
+        let key = current.map(|i| (self.data.history[i].kind, self.data.history[i].text.clone()));
+        if self.clip_edit.as_ref().is_some_and(|ed| Some((ed.kind, ed.before.clone())) != key) {
+            self.clip_edit = None;
+        }
+        let Some(i) = current else {
+            ui.weak("項目を選択すると詳細を表示します。");
+            return;
+        };
+        let e = &self.data.history[i];
+        egui::Grid::new("clip_meta").num_columns(2).spacing([8.0, 2.0]).show(ui, |ui| {
+            let mut row = |k: &str, v: String| {
+                ui.weak(k);
+                ui.add(egui::Label::new(v).wrap());
+                ui.end_row();
+            };
+            row("種類", match e.kind {
+                ClipKind::Text => format!("テキスト（{} 文字）", e.text.chars().count()),
+                ClipKind::Files => format!("ファイル（{} 件）", e.text.lines().count()),
+            });
+            row("コピー元", if e.source.app.is_empty() { "不明".into() } else { e.source.app.clone() });
+            if !e.source.title.is_empty() {
+                row("ウィンドウ", e.source.title.clone());
+            }
+            row("初回", model::datetime(e.created));
+            row("最終", format!("{}（{}）", model::datetime(e.time), model::ago(e.time)));
+            row("回数", format!("{} 回", e.count));
+            row("編集", e.edited.map_or("なし".into(), model::datetime));
+        });
+
+        let mut action = None;
+        ui.horizontal_wrapped(|ui| {
+            if ui.button("貼り付け").clicked() {
+                action = Some(DetailAction::Choose);
+            }
+            if e.kind == ClipKind::Text && self.clip_edit.is_none() && ui.button("編集").clicked() {
+                action = Some(DetailAction::Edit);
+            }
+            if e.kind == ClipKind::Text && ui.button("スニペットにする").clicked() {
+                action = Some(DetailAction::ToSnippet);
+            }
+            if e.kind == ClipKind::Text && ui.button("メモにする").clicked() {
+                action = Some(DetailAction::ToNote);
+            }
+            if self.clip_filter.app.as_ref() != Some(&e.source.app) && ui.button("このコピー元で絞り込む").clicked() {
+                action = Some(DetailAction::FilterApp);
+            }
+        });
+        ui.separator();
+
+        if let Some(ed) = &mut self.clip_edit {
+            egui::ScrollArea::vertical().max_height(ui.available_height() - 30.0).show(ui, |ui| {
+                ui.add(egui::TextEdit::multiline(&mut ed.buf).desired_width(f32::INFINITY).desired_rows(8));
+            });
+            ui.horizontal(|ui| {
+                if ui.button("保存").clicked() {
+                    action = Some(DetailAction::SaveEdit);
+                }
+                if ui.button("キャンセル").clicked() || ui.input(|i| i.key_pressed(Key::Escape)) {
+                    action = Some(DetailAction::CancelEdit);
+                }
+            });
+        } else {
+            egui::ScrollArea::vertical().id_salt("clip_text").max_height(ui.available_height() - 30.0).show(ui, |ui| {
+                ui.add(egui::Label::new(RichText::new(preview(&e.text, 5000)).monospace()).wrap());
+                if let Some(o) = &e.original {
+                    ui.separator();
+                    ui.weak("元のテキスト");
+                    ui.add(egui::Label::new(RichText::new(preview(o, 5000)).monospace().weak()).wrap());
+                }
+            });
+            if e.original.is_some() && ui.button("元に戻す").clicked() {
+                action = Some(DetailAction::Revert);
+            }
+        }
+
+        let e = &mut self.data.history[i];
+        match action {
+            None => {}
+            Some(DetailAction::Choose) => {
+                let entry = e.clone();
+                self.choose_entry(&ctx, entry);
+            }
+            Some(DetailAction::Edit) => {
+                self.clip_edit = Some(ClipEdit { kind: e.kind, before: e.text.clone(), buf: e.text.clone() });
+            }
+            Some(DetailAction::SaveEdit) => {
+                if let Some(ed) = self.clip_edit.take() {
+                    e.edit(ed.buf);
+                    self.dirty = true;
+                }
+            }
+            Some(DetailAction::CancelEdit) => self.clip_edit = None,
+            Some(DetailAction::Revert) => {
+                e.revert();
+                self.dirty = true;
+            }
+            Some(DetailAction::ToSnippet) => {
+                let name = preview(e.text.lines().find(|l| !l.trim().is_empty()).unwrap_or("新しいスニペット"), 30);
+                let s = Snippet::new(name, e.text.clone(), e.source.clone());
+                self.data.snippets.push(s);
+                self.go(Tab::Snippets);
+                self.snippet_sel = Some(self.data.snippets.len() - 1);
+                self.dirty = true;
+            }
+            Some(DetailAction::ToNote) => {
+                let (body, source) = (e.text.clone(), e.source.clone());
+                self.new_note();
+                if let Some(n) = self.data.notes.last_mut() {
+                    n.body = body;
+                    n.source = source;
+                }
+                self.go(Tab::Notes);
+            }
+            Some(DetailAction::FilterApp) => self.clip_filter.app = Some(e.source.app.clone()),
+        }
     }
 
     fn snippets_tab(&mut self, ui: &mut egui::Ui) {
         let ctx = ui.ctx().clone();
         let q = self.search.to_lowercase();
-        let items: Vec<usize> = (0..self.data.snippets.len())
+        let mut items: Vec<usize> = (0..self.data.snippets.len())
             .filter(|&i| {
                 let s = &self.data.snippets[i];
                 q.is_empty() || s.name.to_lowercase().contains(&q) || s.body.to_lowercase().contains(&q)
             })
             .collect();
+        let sn = &self.data.snippets;
+        match self.snippet_sort {
+            SnippetSort::Name => items.sort_by_key(|&i| sn[i].name.to_lowercase()),
+            SnippetSort::Updated => items.sort_by_key(|&i| std::cmp::Reverse(sn[i].updated)),
+            SnippetSort::MostUsed => items.sort_by_key(|&i| (std::cmp::Reverse(sn[i].uses), std::cmp::Reverse(sn[i].last_used))),
+            SnippetSort::RecentlyUsed => items.sort_by_key(|&i| std::cmp::Reverse(sn[i].last_used)),
+        }
 
         egui::Panel::left("snippet_list").resizable(true).default_size(240.0).show(ui, |ui| {
             let search = ui.add(egui::TextEdit::singleline(&mut self.search).hint_text("検索…"));
@@ -238,18 +503,25 @@ impl VelqitApp {
             if search.changed() {
                 self.selected = 0;
             }
-            if ui.button("＋ 新規スニペット").clicked() {
-                self.data.snippets.push(Snippet { name: "新しいスニペット".into(), body: String::new() });
-                self.snippet_sel = Some(self.data.snippets.len() - 1);
-                self.search.clear();
-                self.dirty = true;
-            }
+            ui.horizontal(|ui| {
+                if ui.button("＋ 新規スニペット").clicked() {
+                    self.data.snippets.push(Snippet::new("新しいスニペット".into(), String::new(), Source::default()));
+                    self.snippet_sel = Some(self.data.snippets.len() - 1);
+                    self.search.clear();
+                    self.dirty = true;
+                }
+                let sort = &mut self.snippet_sort;
+                egui::ComboBox::from_id_salt("snippet_sort").selected_text(sort.label()).show_ui(ui, |ui| {
+                    for o in SnippetSort::ALL {
+                        ui.selectable_value(sort, o, o.label());
+                    }
+                });
+            });
             ui.separator();
             if search.has_focus() || !ui.ctx().egui_wants_keyboard_input() {
                 let enter = list_keys(ui, &mut self.selected, items.len());
                 if enter && let Some(&i) = items.get(self.selected) {
-                    let body = self.data.snippets[i].body.clone();
-                    self.choose(&ctx, body);
+                    self.choose_snippet(&ctx, i);
                     return;
                 }
             }
@@ -257,10 +529,9 @@ impl VelqitApp {
                 for (row, &i) in items.iter().enumerate() {
                     let s = &self.data.snippets[i];
                     let r = ui.selectable_label(row == self.selected || self.snippet_sel == Some(i), &s.name);
-                    let r = r.on_hover_text(preview(&s.body, 2000));
+                    let r = r.on_hover_text(format!("{}\n\n{}", preview(&s.body, 2000), snippet_meta(s)));
                     if r.double_clicked() {
-                        let body = s.body.clone();
-                        self.choose(&ctx, body);
+                        self.choose_snippet(&ctx, i);
                     } else if r.clicked() {
                         self.snippet_sel = Some(i);
                         self.selected = row;
@@ -275,32 +546,33 @@ impl VelqitApp {
                 return;
             };
             let mut delete = false;
-            let mut paste = None;
+            let mut paste = false;
+            let mut changed = false;
             let s = &mut self.data.snippets[i];
             ui.horizontal(|ui| {
                 ui.label("名前");
-                self.dirty |= ui.text_edit_singleline(&mut s.name).changed();
-                if ui.button("貼り付け").clicked() {
-                    paste = Some(s.body.clone());
-                }
-                if ui.button("削除").clicked() {
-                    delete = true;
-                }
+                changed |= ui.text_edit_singleline(&mut s.name).changed();
+                paste = ui.button("貼り付け").clicked();
+                delete = ui.button("削除").clicked();
             });
+            ui.weak(snippet_meta(s).replace('\n', " ・ "));
             egui::ScrollArea::vertical().show(ui, |ui| {
                 let edit = egui::TextEdit::multiline(&mut s.body)
                     .desired_width(f32::INFINITY)
                     .desired_rows(16)
                     .code_editor();
-                self.dirty |= ui.add(edit).changed();
+                changed |= ui.add(edit).changed();
             });
+            if changed {
+                s.updated = model::now();
+                self.dirty = true;
+            }
             if delete {
                 self.data.snippets.remove(i);
                 self.snippet_sel = None;
                 self.dirty = true;
-            }
-            if let Some(body) = paste {
-                self.choose(&ctx, body);
+            } else if paste {
+                self.choose_snippet(&ctx, i);
             }
         });
     }
@@ -309,19 +581,41 @@ impl VelqitApp {
         self.data.notes.sort_by(|a, b| b.pinned.cmp(&a.pinned).then(b.updated.cmp(&a.updated)));
 
         egui::Panel::left("note_list").resizable(true).default_size(220.0).show(ui, |ui| {
-            if ui.button("＋ 新規メモ").clicked() {
-                self.new_note();
-            }
+            ui.add(egui::TextEdit::singleline(&mut self.search).hint_text("タイトル・本文で検索…"));
+            ui.horizontal(|ui| {
+                if ui.button("＋ 新規メモ").clicked() {
+                    self.search.clear();
+                    self.note_period = Period::All;
+                    self.new_note();
+                }
+                let period = &mut self.note_period;
+                egui::ComboBox::from_id_salt("note_period").selected_text(period.label()).show_ui(ui, |ui| {
+                    for p in Period::ALL {
+                        ui.selectable_value(period, p, p.label());
+                    }
+                })
+                .response
+                .on_hover_text("更新日で絞り込む");
+            });
             if self.data.settings.note_expire_days > 0 {
                 ui.weak(format!("ピンなしのメモは {} 日で自動削除", self.data.settings.note_expire_days));
             }
             ui.separator();
+            let q = self.search.trim().to_lowercase();
+            let since = self.note_period.since(model::now());
             egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
-                for n in &self.data.notes {
+                let sel = self.note_sel;
+                let visible = |n: &&Note| {
+                    // Keep the open note listed even when it stops matching while being edited.
+                    sel == Some(n.id)
+                        || (n.updated >= since
+                            && (q.is_empty() || n.title.to_lowercase().contains(&q) || n.body.to_lowercase().contains(&q)))
+                };
+                for n in self.data.notes.iter().filter(visible) {
                     let title = note_title(n);
                     let label = if n.pinned { format!("★ {title}") } else { title };
                     let r = ui.selectable_label(self.note_sel == Some(n.id), label);
-                    if r.on_hover_text(model::ago(n.updated)).clicked() {
+                    if r.on_hover_text(note_meta(n).replace(" ・ ", "\n")).clicked() {
                         self.note_sel = Some(n.id);
                     }
                 }
@@ -346,7 +640,7 @@ impl VelqitApp {
                     let _ = clipboard::set_text(&n.body);
                 }
             });
-            ui.weak(format!("更新: {}", model::ago(n.updated)));
+            ui.weak(note_meta(n));
             egui::ScrollArea::vertical().show(ui, |ui| {
                 let body = ui.add_sized(
                     ui.available_size(),
@@ -723,10 +1017,10 @@ impl VelqitApp {
 impl eframe::App for VelqitApp {
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         while let Ok(item) = self.clip_rx.try_recv() {
-            match item {
-                ClipItem::Text(t) => self.data.push_item(ClipKind::Text, t),
-                ClipItem::Files(f) => self.data.push_item(ClipKind::Files, f.join("\n")),
+            if self.self_set.take().is_some_and(|(k, t)| k == item.kind && t == item.text) {
+                continue;
             }
+            self.data.push_item(item.kind, item.text, item.source);
             self.dirty = true;
         }
         while let Ok(ev) = self.ev_rx.try_recv() {
@@ -765,7 +1059,7 @@ impl eframe::App for VelqitApp {
             ctx.send_viewport_cmd(ViewportCommand::CancelClose);
             self.hide(&ctx);
         }
-        if ctx.input(|i| i.key_pressed(Key::Escape)) && matches!(self.tab, Tab::Clipboard | Tab::Snippets) {
+        if ctx.input(|i| i.key_pressed(Key::Escape)) && matches!(self.tab, Tab::Clipboard | Tab::Snippets) && self.clip_edit.is_none() {
             self.hide(&ctx);
         }
 
@@ -780,11 +1074,7 @@ impl eframe::App for VelqitApp {
                     (Tab::Settings, "設定"),
                 ] {
                     if ui.selectable_label(self.tab == tab, label).clicked() && self.tab != tab {
-                        self.stop_capture();
-                        self.tab = tab;
-                        self.search.clear();
-                        self.selected = 0;
-                        self.focus_search = true;
+                        self.go(tab);
                     }
                 }
             });
@@ -837,6 +1127,42 @@ fn preview(text: &str, max: usize) -> String {
         Some((i, _)) => format!("{}…", &s[..i]),
         None => s.to_string(),
     }
+}
+
+/// `chrome.exe` -> `chrome`; empty -> "不明".
+fn app_label(app: &str) -> String {
+    match app {
+        "" => "不明".into(),
+        a => a.strip_suffix(".exe").unwrap_or(a).to_string(),
+    }
+}
+
+fn entry_meta(e: &ClipEntry) -> String {
+    let mut s = format!("コピー元: {}\n初回: {}\n最終: {}（{} 回）", e.source.describe(), model::datetime(e.created), model::datetime(e.time), e.count);
+    if let Some(t) = e.edited {
+        s.push_str(&format!("\n編集: {}", model::datetime(t)));
+    }
+    s
+}
+
+fn snippet_meta(s: &Snippet) -> String {
+    let mut v = vec![format!("作成: {}", model::datetime(s.created)), format!("更新: {}", model::datetime(s.updated))];
+    v.push(match s.uses {
+        0 => "未使用".into(),
+        n => format!("最終使用: {}（{n} 回）", model::datetime(s.last_used)),
+    });
+    if !s.source.is_empty() {
+        v.push(format!("由来: {}", s.source.describe()));
+    }
+    v.join("\n")
+}
+
+fn note_meta(n: &Note) -> String {
+    let mut s = format!("作成: {} ・ 更新: {}（{}）", model::datetime(n.created), model::datetime(n.updated), model::ago(n.updated));
+    if !n.source.is_empty() {
+        s.push_str(&format!(" ・ 由来: {}", n.source.describe()));
+    }
+    s
 }
 
 fn note_title(n: &Note) -> String {

@@ -11,7 +11,7 @@ pub fn now() -> u64 {
         .unwrap_or(0)
 }
 
-#[derive(Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Default, PartialEq, Eq, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum ClipKind {
     #[default]
@@ -20,20 +20,125 @@ pub enum ClipKind {
     Files,
 }
 
+/// Where an item came from.
+#[derive(Clone, Default, PartialEq, Eq, Debug, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Source {
+    /// Lower-case executable name (`chrome.exe`), or [`VELQIT`] for items velqit made itself.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub app: String,
+    /// Window title at copy time, or a description such as the snippet name.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub title: String,
+}
+
+/// `Source::app` for items created inside velqit.
+pub const VELQIT: &str = "velqit";
+
+impl Source {
+    pub fn new(app: impl Into<String>, title: impl Into<String>) -> Self {
+        Self { app: app.into(), title: title.into() }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.app.is_empty() && self.title.is_empty()
+    }
+
+    /// `chrome.exe — タイトル`, or "不明".
+    pub fn describe(&self) -> String {
+        match (self.app.is_empty(), self.title.is_empty()) {
+            (true, true) => "不明".into(),
+            (false, true) => self.app.clone(),
+            (true, false) => self.title.clone(),
+            (false, false) => format!("{} — {}", self.app, self.title),
+        }
+    }
+}
+
+fn one() -> u32 {
+    1
+}
+
 #[derive(Clone, Serialize, Deserialize)]
 pub struct ClipEntry {
     pub text: String,
+    /// Last time this was copied (or chosen in velqit).
     pub time: u64,
     #[serde(default)]
     pub pinned: bool,
     #[serde(default)]
     pub kind: ClipKind,
+    /// First time this was copied. 0 in data from older versions until [`Data::normalize`].
+    #[serde(default)]
+    pub created: u64,
+    /// How many times it was copied or reused.
+    #[serde(default = "one")]
+    pub count: u32,
+    #[serde(default, skip_serializing_if = "Source::is_empty")]
+    pub source: Source,
+    /// When the text was last edited in velqit.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub edited: Option<u64>,
+    /// The text as copied, kept after the first edit so it can be restored.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub original: Option<String>,
+}
+
+impl ClipEntry {
+    pub fn new(kind: ClipKind, text: String, source: Source) -> Self {
+        let t = now();
+        Self { text, time: t, pinned: false, kind, created: t, count: 1, source, edited: None, original: None }
+    }
+
+    /// Replaces the text, remembering what was originally copied.
+    pub fn edit(&mut self, text: String) {
+        if text == self.text {
+            return;
+        }
+        if self.original.is_none() {
+            self.original = Some(std::mem::replace(&mut self.text, text));
+        } else {
+            self.text = text;
+        }
+        if self.original.as_ref() == Some(&self.text) {
+            self.original = None;
+            self.edited = None;
+        } else {
+            self.edited = Some(now());
+        }
+    }
+
+    pub fn revert(&mut self) {
+        if let Some(o) = self.original.take() {
+            self.text = o;
+        }
+        self.edited = None;
+    }
 }
 
 #[derive(Clone, Default, Serialize, Deserialize)]
 pub struct Snippet {
     pub name: String,
     pub body: String,
+    #[serde(default)]
+    pub created: u64,
+    #[serde(default)]
+    pub updated: u64,
+    /// Last time it was pasted.
+    #[serde(default)]
+    pub last_used: u64,
+    #[serde(default)]
+    pub uses: u32,
+    /// Set when the snippet was made from a history entry.
+    #[serde(default, skip_serializing_if = "Source::is_empty")]
+    pub source: Source,
+}
+
+impl Snippet {
+    pub fn new(name: String, body: String, source: Source) -> Self {
+        let t = now();
+        Self { name, body, created: t, updated: t, last_used: 0, uses: 0, source }
+    }
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -45,6 +150,75 @@ pub struct Note {
     pub updated: u64,
     #[serde(default)]
     pub pinned: bool,
+    /// Set when the note was made from a history entry.
+    #[serde(default, skip_serializing_if = "Source::is_empty")]
+    pub source: Source,
+}
+
+/// Time range filter, relative to now.
+#[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
+pub enum Period {
+    #[default]
+    All,
+    Today,
+    Week,
+    Month,
+}
+
+impl Period {
+    pub const ALL: [Period; 4] = [Period::All, Period::Today, Period::Week, Period::Month];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Period::All => "全期間",
+            Period::Today => "今日",
+            Period::Week => "7日以内",
+            Period::Month => "30日以内",
+        }
+    }
+
+    /// Earliest timestamp inside the range.
+    pub fn since(self, now: u64) -> u64 {
+        match self {
+            Period::All => 0,
+            Period::Today => local_midnight(now),
+            Period::Week => now.saturating_sub(7 * 86400),
+            Period::Month => now.saturating_sub(30 * 86400),
+        }
+    }
+}
+
+/// Which history entries to show.
+#[derive(Clone, Default, PartialEq, Debug)]
+pub struct ClipFilter {
+    /// Matched case-insensitively against the text and the source window title.
+    pub query: String,
+    pub kind: Option<ClipKind>,
+    /// Source app; `Some("")` means "unknown".
+    pub app: Option<String>,
+    pub period: Period,
+    pub pinned_only: bool,
+    pub edited_only: bool,
+}
+
+impl ClipFilter {
+    /// True when anything other than the search text narrows the list.
+    pub fn is_active(&self) -> bool {
+        Self { query: self.query.clone(), ..Self::default() } != *self
+    }
+
+    pub fn matches(&self, e: &ClipEntry, now: u64) -> bool {
+        if self.kind.is_some_and(|k| k != e.kind)
+            || self.app.as_ref().is_some_and(|a| *a != e.source.app)
+            || e.time < self.period.since(now)
+            || (self.pinned_only && !e.pinned)
+            || (self.edited_only && e.edited.is_none())
+        {
+            return false;
+        }
+        let q = self.query.trim().to_lowercase();
+        q.is_empty() || e.text.to_lowercase().contains(&q) || e.source.title.to_lowercase().contains(&q)
+    }
 }
 
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
@@ -129,13 +303,25 @@ impl Data {
     }
 
     pub fn load() -> Self {
-        match std::fs::read(Self::path()) {
+        let mut d = match std::fs::read(Self::path()) {
             Ok(bytes) => serde_json::from_slice(&bytes).unwrap_or_else(|e| {
                 eprintln!("data.json is broken ({e}); backing it up and starting fresh");
                 let _ = std::fs::rename(Self::path(), Self::dir().join("data.json.broken"));
                 Self::default()
             }),
             Err(_) => Self::default(),
+        };
+        d.normalize();
+        d
+    }
+
+    /// Fills in metadata missing from data written by older versions.
+    pub fn normalize(&mut self) {
+        for e in &mut self.history {
+            if e.created == 0 || e.created > e.time {
+                e.created = e.time;
+            }
+            e.count = e.count.max(1);
         }
     }
 
@@ -157,20 +343,38 @@ impl Data {
     /// Adds clipboard text to the top of the history, moving it if it already exists.
     #[cfg_attr(not(test), allow(dead_code))]
     pub fn push_clip(&mut self, text: String) {
-        self.push_item(ClipKind::Text, text);
+        self.push_item(ClipKind::Text, text, Source::default());
     }
 
     /// Adds an entry to the top of the history, moving an identical one if it already exists.
-    pub fn push_item(&mut self, kind: ClipKind, text: String) {
+    ///
+    /// A known external source replaces the stored one (the latest copy wins); velqit's own
+    /// reuse of an entry keeps where it originally came from.
+    pub fn push_item(&mut self, kind: ClipKind, text: String, source: Source) {
         let same = |e: &ClipEntry| e.kind == kind && e.text == text;
         if let Some(pos) = self.history.iter().position(same) {
             let mut e = self.history.remove(pos);
             e.time = now();
+            e.count = e.count.saturating_add(1);
+            if !source.app.is_empty() && (source.app != VELQIT || e.source.is_empty()) {
+                e.source = source;
+            }
             self.history.insert(0, e);
         } else {
-            self.history.insert(0, ClipEntry { text, time: now(), pinned: false, kind });
+            self.history.insert(0, ClipEntry::new(kind, text, source));
         }
         self.trim_history();
+    }
+
+    /// Source apps in the history with their entry counts, most frequent first.
+    pub fn history_apps(&self) -> Vec<(String, usize)> {
+        let mut map = std::collections::BTreeMap::<&str, usize>::new();
+        for e in &self.history {
+            *map.entry(e.source.app.as_str()).or_default() += 1;
+        }
+        let mut v: Vec<(String, usize)> = map.into_iter().map(|(a, n)| (a.to_string(), n)).collect();
+        v.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+        v
     }
 
     pub fn is_empty(&self) -> bool {
@@ -179,7 +383,9 @@ impl Data {
 
     pub fn load_file(path: &Path) -> Result<Data, String> {
         let bytes = std::fs::read(path).map_err(|e| e.to_string())?;
-        serde_json::from_slice(&bytes).map_err(|e| format!("読み込めない形式です: {e}"))
+        let mut d: Data = serde_json::from_slice(&bytes).map_err(|e| format!("読み込めない形式です: {e}"))?;
+        d.normalize();
+        Ok(d)
     }
 
     /// Adds items from `other` that are not present yet. Settings are left alone.
@@ -218,7 +424,11 @@ impl Data {
         }
         out.push_str("\n## ピン留めしたクリップボード履歴\n");
         for e in self.history.iter().filter(|e| e.pinned && e.kind == ClipKind::Text) {
-            out.push_str(&format!("\n{}\n", fence(&e.text)));
+            let mut meta = format!("{} / {}", datetime(e.created), e.source.describe());
+            if let Some(t) = e.edited {
+                meta.push_str(&format!(" / 編集 {}", datetime(t)));
+            }
+            out.push_str(&format!("\n_{meta}_\n\n{}\n", fence(&e.text)));
         }
         out
     }
@@ -313,6 +523,26 @@ pub fn stamp(t: u64) -> String {
     format!("{y:04}{m:02}{d:02}-{:02}{:02}{:02}", rem / 3600, rem % 3600 / 60, rem % 60)
 }
 
+/// Local `YYYY-MM-DD HH:MM`, or "不明" for 0.
+pub fn datetime(t: u64) -> String {
+    use chrono::TimeZone;
+    match (t, chrono::Local.timestamp_opt(t as i64, 0).single()) {
+        (1.., Some(d)) => d.format("%Y-%m-%d %H:%M").to_string(),
+        _ => "不明".into(),
+    }
+}
+
+/// Start of the local day containing `t`.
+fn local_midnight(t: u64) -> u64 {
+    use chrono::TimeZone;
+    chrono::Local
+        .timestamp_opt(t as i64, 0)
+        .single()
+        .and_then(|d| d.date_naive().and_hms_opt(0, 0, 0))
+        .and_then(|m| chrono::Local.from_local_datetime(&m).earliest())
+        .map_or(t.saturating_sub(86400), |m| m.timestamp().max(0) as u64)
+}
+
 /// Short human-readable age like "3分前".
 pub fn ago(t: u64) -> String {
     let d = now().saturating_sub(t);
@@ -348,8 +578,78 @@ mod tests {
     fn same_text_different_kind_is_distinct() {
         let mut d = data_with_limit(10);
         d.push_clip("x".into());
-        d.push_item(ClipKind::Files, "x".into());
+        d.push_item(ClipKind::Files, "x".into(), Source::default());
         assert_eq!(d.history.len(), 2);
+    }
+
+    #[test]
+    fn repeat_copy_counts_and_tracks_source() {
+        let mut d = data_with_limit(10);
+        d.push_item(ClipKind::Text, "a".into(), Source::new("notepad.exe", "メモ帳"));
+        d.history[0].created = 100;
+        d.push_item(ClipKind::Text, "a".into(), Source::new(VELQIT, "履歴から"));
+        assert_eq!(d.history[0].count, 2);
+        assert_eq!(d.history[0].created, 100, "first copy time is kept");
+        assert_eq!(d.history[0].source.app, "notepad.exe", "velqit reuse keeps the origin");
+        d.push_item(ClipKind::Text, "a".into(), Source::new("chrome.exe", "page"));
+        assert_eq!(d.history[0].source.app, "chrome.exe", "a new external copy wins");
+        d.push_item(ClipKind::Text, "a".into(), Source::default());
+        assert_eq!(d.history[0].source.app, "chrome.exe", "unknown source keeps the old one");
+        assert_eq!(d.history[0].count, 4);
+    }
+
+    #[test]
+    fn edit_keeps_original_and_reverts() {
+        let mut e = ClipEntry::new(ClipKind::Text, "abc".into(), Source::default());
+        e.edit("abd".into());
+        e.edit("abe".into());
+        assert_eq!(e.original.as_deref(), Some("abc"));
+        assert!(e.edited.is_some());
+        e.revert();
+        assert_eq!(e.text, "abc");
+        assert!(e.edited.is_none() && e.original.is_none());
+        e.edit("x".into());
+        e.edit("abc".into());
+        assert!(e.edited.is_none() && e.original.is_none(), "editing back to the original clears the mark");
+    }
+
+    #[test]
+    fn filter_matches_metadata() {
+        let t = now();
+        let mut a = ClipEntry::new(ClipKind::Text, "Hello".into(), Source::new("chrome.exe", "Docs - Chrome"));
+        a.time = t;
+        let mut b = ClipEntry::new(ClipKind::Files, "C:\\x".into(), Source::default());
+        b.time = t - 10 * 86400;
+        b.pinned = true;
+        let f = |f: ClipFilter| [&a, &b].iter().map(|e| f.matches(e, t)).collect::<Vec<_>>();
+        assert_eq!(f(ClipFilter::default()), [true, true]);
+        assert_eq!(f(ClipFilter { query: "docs".into(), ..Default::default() }), [true, false]);
+        assert_eq!(f(ClipFilter { kind: Some(ClipKind::Files), ..Default::default() }), [false, true]);
+        assert_eq!(f(ClipFilter { app: Some("chrome.exe".into()), ..Default::default() }), [true, false]);
+        assert_eq!(f(ClipFilter { app: Some(String::new()), ..Default::default() }), [false, true]);
+        assert_eq!(f(ClipFilter { period: Period::Week, ..Default::default() }), [true, false]);
+        assert_eq!(f(ClipFilter { pinned_only: true, ..Default::default() }), [false, true]);
+        assert_eq!(f(ClipFilter { edited_only: true, ..Default::default() }), [false, false]);
+        assert!(!ClipFilter { query: "x".into(), ..Default::default() }.is_active());
+        assert!(ClipFilter { pinned_only: true, ..Default::default() }.is_active());
+    }
+
+    #[test]
+    fn old_data_loads_and_normalizes() {
+        let json = r#"{"history":[{"text":"a","time":50}],"snippets":[{"name":"n","body":"b"}]}"#;
+        let mut d: Data = serde_json::from_str(json).unwrap();
+        d.normalize();
+        assert_eq!(d.history[0].created, 50);
+        assert_eq!(d.history[0].count, 1);
+        assert!(d.history[0].source.is_empty());
+        assert_eq!(d.snippets[0].uses, 0);
+    }
+
+    #[test]
+    fn today_starts_at_local_midnight() {
+        let t = now();
+        let m = Period::Today.since(t);
+        assert!(m <= t && t - m < 86400 + 3600);
     }
 
     #[test]
@@ -370,7 +670,7 @@ mod tests {
         d.settings.note_expire_days = 1;
         let old = now() - 3 * 86400;
         for (id, pinned) in [(1, false), (2, true)] {
-            d.notes.push(Note { id, title: String::new(), body: String::new(), created: old, updated: old, pinned });
+            d.notes.push(Note { id, title: String::new(), body: String::new(), created: old, updated: old, pinned, source: Source::default() });
         }
         assert!(d.expire_notes());
         assert_eq!(d.notes.len(), 1);
@@ -380,11 +680,12 @@ mod tests {
     #[test]
     fn merge_skips_existing() {
         let mut a = Data::default();
-        a.snippets.push(Snippet { name: "s".into(), body: "b".into() });
+        let snip = |n: &str, b: &str| Snippet::new(n.into(), b.into(), Source::default());
+        a.snippets.push(snip("s", "b"));
         a.push_clip("x".into());
         let mut b = Data::default();
-        b.snippets.push(Snippet { name: "s".into(), body: "b".into() });
-        b.snippets.push(Snippet { name: "t".into(), body: "c".into() });
+        b.snippets.push(snip("s", "b"));
+        b.snippets.push(snip("t", "c"));
         b.push_clip("x".into());
         b.push_clip("y".into());
         a.merge(b);

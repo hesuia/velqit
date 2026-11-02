@@ -1,7 +1,7 @@
 //! Fallback for platforms without a native backend yet (Linux support is planned).
 
 use super::Event;
-use crate::model::Settings;
+use crate::model::{Settings, Source};
 use crossbeam_channel::Sender;
 
 pub struct Platform;
@@ -33,9 +33,9 @@ pub fn clipboard_is_sensitive() -> bool {
     false
 }
 
-/// Executable name (lower case) of the app that owns the clipboard, if known.
-pub fn clipboard_source_exe() -> Option<String> {
-    None
+/// The app that put the current content on the clipboard, and its window title.
+pub fn clipboard_source() -> Source {
+    Source::default()
 }
 
 pub fn ensure_single_instance() -> bool {
