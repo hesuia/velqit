@@ -2246,6 +2246,7 @@ dependencies = [
  "eframe",
  "serde",
  "serde_json",
+ "skrifa",
  "windows",
 ]
 
