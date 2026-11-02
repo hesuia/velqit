@@ -16,8 +16,6 @@ pub fn now() -> u64 {
 pub enum ClipKind {
     #[default]
     Text,
-    /// `image` names a PNG in [`Data::images_dir`]; `text` is a short description.
-    Image,
     /// `text` holds one path per line.
     Files,
 }
@@ -30,8 +28,6 @@ pub struct ClipEntry {
     pub pinned: bool,
     #[serde(default)]
     pub kind: ClipKind,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub image: Option<String>,
 }
 
 #[derive(Clone, Default, Serialize, Deserialize)]
@@ -86,8 +82,7 @@ pub struct Settings {
     pub note_expire_days: u32,
     pub hotkeys: Hotkeys,
     pub remaps: Vec<RemapRule>,
-    /// Record copied images / copied files (Explorer) in the history.
-    pub record_images: bool,
+    /// Record copied files (Explorer) in the history.
     pub record_files: bool,
     /// Executable names (e.g. `keepass.exe`) whose copies are never recorded.
     pub excluded_apps: Vec<String>,
@@ -105,7 +100,6 @@ impl Default for Settings {
             note_expire_days: 0,
             hotkeys: Hotkeys::default(),
             remaps: Vec::new(),
-            record_images: true,
             record_files: true,
             excluded_apps: Vec::new(),
             auto_backup: true,
@@ -149,13 +143,7 @@ impl Data {
         std::fs::create_dir_all(Self::dir())?;
         let tmp = Self::dir().join("data.json.tmp");
         std::fs::write(&tmp, serde_json::to_vec_pretty(self)?)?;
-        std::fs::rename(tmp, Self::path())?;
-        self.gc_images();
-        Ok(())
-    }
-
-    pub fn images_dir() -> PathBuf {
-        Self::dir().join("images")
+        std::fs::rename(tmp, Self::path())
     }
 
     pub fn backups_dir() -> PathBuf {
@@ -169,31 +157,20 @@ impl Data {
     /// Adds clipboard text to the top of the history, moving it if it already exists.
     #[cfg_attr(not(test), allow(dead_code))]
     pub fn push_clip(&mut self, text: String) {
-        self.push_item(ClipKind::Text, text, None);
+        self.push_item(ClipKind::Text, text);
     }
 
     /// Adds an entry to the top of the history, moving an identical one if it already exists.
-    pub fn push_item(&mut self, kind: ClipKind, text: String, image: Option<String>) {
-        let same = |e: &ClipEntry| e.kind == kind && e.text == text && e.image == image;
+    pub fn push_item(&mut self, kind: ClipKind, text: String) {
+        let same = |e: &ClipEntry| e.kind == kind && e.text == text;
         if let Some(pos) = self.history.iter().position(same) {
             let mut e = self.history.remove(pos);
             e.time = now();
             self.history.insert(0, e);
         } else {
-            self.history.insert(0, ClipEntry { text, time: now(), pinned: false, kind, image });
+            self.history.insert(0, ClipEntry { text, time: now(), pinned: false, kind });
         }
         self.trim_history();
-    }
-
-    /// Deletes stored images that no history entry refers to any more.
-    pub fn gc_images(&self) {
-        let Ok(dir) = std::fs::read_dir(Self::images_dir()) else { return };
-        let used: std::collections::HashSet<&str> = self.history.iter().filter_map(|e| e.image.as_deref()).collect();
-        for f in dir.flatten() {
-            if !used.contains(f.file_name().to_string_lossy().as_ref()) {
-                let _ = std::fs::remove_file(f.path());
-            }
-        }
     }
 
     pub fn is_empty(&self) -> bool {
@@ -208,7 +185,7 @@ impl Data {
     /// Adds items from `other` that are not present yet. Settings are left alone.
     pub fn merge(&mut self, other: Data) {
         for e in other.history {
-            if !self.history.iter().any(|x| x.kind == e.kind && x.text == e.text && x.image == e.image) {
+            if !self.history.iter().any(|x| x.kind == e.kind && x.text == e.text) {
                 self.history.push(e);
             }
         }
@@ -240,7 +217,7 @@ impl Data {
             out.push_str(&format!("\n### {title}\n\n{}\n", n.body.trim_end()));
         }
         out.push_str("\n## ピン留めしたクリップボード履歴\n");
-        for e in self.history.iter().filter(|e| e.pinned && e.kind != ClipKind::Image) {
+        for e in self.history.iter().filter(|e| e.pinned && e.kind == ClipKind::Text) {
             out.push_str(&format!("\n{}\n", fence(&e.text)));
         }
         out
@@ -371,7 +348,7 @@ mod tests {
     fn same_text_different_kind_is_distinct() {
         let mut d = data_with_limit(10);
         d.push_clip("x".into());
-        d.push_item(ClipKind::Files, "x".into(), None);
+        d.push_item(ClipKind::Files, "x".into());
         assert_eq!(d.history.len(), 2);
     }
 

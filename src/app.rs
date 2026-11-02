@@ -5,7 +5,6 @@ use crate::remap;
 use crate::platform::{self, Event, HotkeyAction, Platform};
 use crossbeam_channel::Receiver;
 use eframe::egui::{self, Key, RichText, ViewportCommand};
-use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
 #[derive(Clone, Copy, PartialEq)]
@@ -42,7 +41,6 @@ pub struct VelqitApp {
     capturing: Option<(usize, bool)>,
     autostart: bool,
     excl_input: String,
-    thumbs: HashMap<String, Option<egui::TextureHandle>>,
     export_path: String,
     import_path: String,
     confirm_replace: bool,
@@ -74,7 +72,6 @@ impl VelqitApp {
             focus_note: false,
             autostart: platform::autostart_enabled(),
             excl_input: String::new(),
-            thumbs: HashMap::new(),
             export_path: Data::export_dir().join("velqit-export.json").display().to_string(),
             import_path: Data::export_dir().join("velqit-export.json").display().to_string(),
             confirm_replace: false,
@@ -114,7 +111,7 @@ impl VelqitApp {
 
     /// Puts text on the clipboard and, if enabled, pastes it into the previous window.
     fn choose(&mut self, ctx: &egui::Context, text: String) {
-        let entry = ClipEntry { text, time: model::now(), pinned: false, kind: ClipKind::Text, image: None };
+        let entry = ClipEntry { text, time: model::now(), pinned: false, kind: ClipKind::Text };
         self.choose_entry(ctx, entry);
     }
 
@@ -123,7 +120,7 @@ impl VelqitApp {
             self.status = format!("クリップボードに書き込めません: {e}");
             return;
         }
-        self.data.push_item(entry.kind, entry.text, entry.image);
+        self.data.push_item(entry.kind, entry.text);
         self.dirty = true;
         if self.data.settings.paste_after_select {
             self.hide(ctx);
@@ -184,7 +181,6 @@ impl VelqitApp {
             }
             for (row, &i) in items.iter().enumerate() {
                 let e = &mut self.data.history[i];
-                let visible = ui.is_rect_visible(egui::Rect::from_min_size(ui.cursor().min, egui::vec2(10.0, 40.0)));
                 ui.horizontal(|ui| {
                     if ui.selectable_label(e.pinned, if e.pinned { "★" } else { "☆" }).on_hover_text("ピン留め").clicked() {
                         e.pinned = !e.pinned;
@@ -194,16 +190,6 @@ impl VelqitApp {
                         remove = Some(i);
                     }
                     ui.weak(model::ago(e.time));
-                    if let Some(name) = e.image.as_deref().filter(|_| e.kind == ClipKind::Image) {
-                        match visible.then(|| thumb_texture(&mut self.thumbs, ui.ctx(), name)).flatten() {
-                            Some(tex) => {
-                                ui.add(egui::Image::new(&tex).max_height(40.0));
-                            }
-                            None => {
-                                ui.allocate_space(egui::vec2(40.0, 40.0));
-                            }
-                        }
-                    }
                     let label = match e.kind {
                         ClipKind::Files => format!("[ファイル] {}", preview(&e.text, 300)),
                         _ => preview(&e.text, 300),
@@ -514,7 +500,6 @@ impl VelqitApp {
             ui.label("ピンなしメモの自動削除（日、0 で無効）");
             changed |= ui.add(egui::DragValue::new(&mut s.note_expire_days).range(0..=3650)).changed();
         });
-        changed |= ui.checkbox(&mut s.record_images, "画像のコピーを履歴に記録する").changed();
         changed |= ui.checkbox(&mut s.record_files, "ファイルのコピー（エクスプローラー）を履歴に記録する").changed();
         if changed {
             self.data.trim_history();
@@ -607,7 +592,7 @@ impl VelqitApp {
             if ui.button("今すぐバックアップ").clicked() {
                 self.backup_now();
             }
-            ui.weak(format!("保存先: {}（画像はバックアップに含まれません）", Data::backups_dir().display()));
+            ui.weak(format!("保存先: {}", Data::backups_dir().display()));
             let mut restore = None;
             for b in Data::list_backups(&Data::backups_dir()) {
                 ui.horizontal(|ui| {
@@ -739,11 +724,8 @@ impl eframe::App for VelqitApp {
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         while let Ok(item) = self.clip_rx.try_recv() {
             match item {
-                ClipItem::Text(t) => self.data.push_item(ClipKind::Text, t, None),
-                ClipItem::Files(f) => self.data.push_item(ClipKind::Files, f.join("\n"), None),
-                ClipItem::Image { name, w, h } => {
-                    self.data.push_item(ClipKind::Image, format!("画像 {w}×{h}"), Some(name))
-                }
+                ClipItem::Text(t) => self.data.push_item(ClipKind::Text, t),
+                ClipItem::Files(f) => self.data.push_item(ClipKind::Files, f.join("\n")),
             }
             self.dirty = true;
         }
@@ -846,18 +828,6 @@ fn list_keys(ui: &egui::Ui, selected: &mut usize, len: usize) -> bool {
         }
         i.consume_key(egui::Modifiers::NONE, Key::Enter)
     })
-}
-
-/// Loads (once) the thumbnail texture for a stored image.
-fn thumb_texture(
-    cache: &mut HashMap<String, Option<egui::TextureHandle>>,
-    ctx: &egui::Context,
-    name: &str,
-) -> Option<egui::TextureHandle> {
-    cache
-        .entry(name.to_string())
-        .or_insert_with(|| clipboard::load_thumbnail(name).map(|img| ctx.load_texture(name, img, Default::default())))
-        .clone()
 }
 
 fn preview(text: &str, max: usize) -> String {
