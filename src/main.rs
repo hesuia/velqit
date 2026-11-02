@@ -38,6 +38,9 @@ fn main() -> eframe::Result {
     )
 }
 
+/// Fraction of the font size by which the CJK font is shifted down.
+const CJK_Y_OFFSET: f32 = 0.15;
+
 /// egui's bundled fonts have no Japanese glyphs, so borrow one from the system.
 fn install_cjk_font(ctx: &egui::Context) {
     const CANDIDATES: &[&str] = &[
@@ -58,9 +61,12 @@ fn install_cjk_font(ctx: &egui::Context) {
             priority: egui::epaint::text::FontPriority::Lowest,
         })
         .collect();
+    // CJK system fonts sit higher on the line than the bundled Latin font; push them down to share a baseline.
+    let mut data = egui::FontData::from_owned(bytes);
+    data.tweak.y_offset_factor = CJK_Y_OFFSET;
     ctx.add_font(egui::epaint::text::FontInsert {
         name: "cjk".into(),
-        data: egui::FontData::from_owned(bytes),
+        data,
         families,
     });
 }
