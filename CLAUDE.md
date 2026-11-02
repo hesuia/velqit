@@ -18,6 +18,7 @@ Development happens in WSL; the Windows build is cross-compiled and run on the W
 - `src/remap.rs` is the OS-independent remap engine (pure state machine, unit-tested). Platform code only feeds it key events and sends back the returned `Action`s. Add remap behavior and tests here, not in the backend.
 - `src/platform/windows.rs` owns one thread with the low-level keyboard hook, `RegisterHotKey` and the tray window. `platform/other.rs` is the stub for non-Windows; keep both APIs identical.
 - `src/keys.rs` key names use Windows virtual-key codes; other backends must translate.
+- `src/app/` is the window: `mod.rs` has the shared state, tab bar and hint/status bar; one `*_tab.rs` per tab; `widgets.rs` has the shared layout pieces (`section`, `list_row`, `primary_button`, `confirm_button`, `empty_state`, `apply_bar`). Keep the layout consistent: list on the left, chosen item on the right with its main action first (filled) and delete last; settings in titled `section`s with a one-line description.
 - Settings, history, snippets and notes all live in one `data.json` (`%APPDATA%\velqit\data\`), written atomically from `model.rs`.
 
 ## Gotchas
