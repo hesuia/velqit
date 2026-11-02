@@ -36,3 +36,11 @@ pub fn clipboard_is_sensitive() -> bool {
 pub fn ensure_single_instance() -> bool {
     true
 }
+
+pub fn autostart_enabled() -> bool {
+    false
+}
+
+pub fn set_autostart(_enable: bool) -> Result<(), String> {
+    Err("このOSでは未対応です".into())
+}

@@ -2,7 +2,7 @@ use crate::clipboard;
 use crate::keys;
 use crate::model::{self, Data, Hotkeys, Note, RemapRule, Snippet};
 use crate::remap;
-use crate::platform::{Event, HotkeyAction, Platform};
+use crate::platform::{self, Event, HotkeyAction, Platform};
 use crossbeam_channel::Receiver;
 use eframe::egui::{self, Key, RichText, ViewportCommand};
 use std::time::{Duration, Instant};
@@ -38,6 +38,7 @@ pub struct VelqitApp {
     draft_remaps: Vec<RemapRule>,
     /// Remap field being recorded: (row, is "to" field).
     capturing: Option<(usize, bool)>,
+    autostart: bool,
     errors: Vec<String>,
     status: String,
     quitting: bool,
@@ -64,6 +65,7 @@ impl VelqitApp {
             snippet_sel: None,
             note_sel: None,
             focus_note: false,
+            autostart: platform::autostart_enabled(),
             errors,
             status: String::new(),
             quitting: false,
@@ -481,6 +483,16 @@ impl VelqitApp {
         if changed {
             self.data.trim_history();
             self.dirty = true;
+        }
+
+        if ui
+            .add_enabled(cfg!(windows), egui::Checkbox::new(&mut self.autostart, "ログイン時に自動で起動する（トレイに常駐）"))
+            .changed()
+        {
+            if let Err(e) = platform::set_autostart(self.autostart) {
+                self.status = format!("自動起動の設定に失敗しました: {e}");
+            }
+            self.autostart = platform::autostart_enabled();
         }
 
         ui.separator();
