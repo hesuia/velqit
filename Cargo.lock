@@ -2199,6 +2199,7 @@ dependencies = [
  "crossbeam-channel",
  "directories",
  "eframe",
+ "image",
  "serde",
  "serde_json",
  "windows",

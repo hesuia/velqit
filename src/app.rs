@@ -1,10 +1,11 @@
-use crate::clipboard;
+use crate::clipboard::{self, ClipItem};
 use crate::keys;
-use crate::model::{self, Data, Hotkeys, Note, RemapRule, Snippet};
+use crate::model::{self, ClipEntry, ClipKind, Data, Hotkeys, Note, RemapRule, Snippet};
 use crate::remap;
 use crate::platform::{self, Event, HotkeyAction, Platform};
 use crossbeam_channel::Receiver;
 use eframe::egui::{self, Key, RichText, ViewportCommand};
+use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
 #[derive(Clone, Copy, PartialEq)]
@@ -13,6 +14,7 @@ enum Tab {
     Snippets,
     Notes,
     Remap,
+    Data,
     Settings,
 }
 
@@ -21,7 +23,7 @@ pub struct VelqitApp {
     dirty: bool,
     last_save: Instant,
     last_expire: Instant,
-    clip_rx: Receiver<String>,
+    clip_rx: Receiver<ClipItem>,
     ev_rx: Receiver<Event>,
     platform: Platform,
 
@@ -39,13 +41,18 @@ pub struct VelqitApp {
     /// Remap field being recorded: (row, is "to" field).
     capturing: Option<(usize, bool)>,
     autostart: bool,
+    excl_input: String,
+    thumbs: HashMap<String, Option<egui::TextureHandle>>,
+    export_path: String,
+    import_path: String,
+    confirm_replace: bool,
     errors: Vec<String>,
     status: String,
     quitting: bool,
 }
 
 impl VelqitApp {
-    pub fn new(ctx: &egui::Context, data: Data, clip_rx: Receiver<String>, ev_rx: Receiver<Event>, platform: Platform) -> Self {
+    pub fn new(ctx: &egui::Context, data: Data, clip_rx: Receiver<ClipItem>, ev_rx: Receiver<Event>, platform: Platform) -> Self {
         let errors = platform.apply(&data.settings);
         let mut app = Self {
             draft_hotkeys: data.settings.hotkeys.clone(),
@@ -66,11 +73,18 @@ impl VelqitApp {
             note_sel: None,
             focus_note: false,
             autostart: platform::autostart_enabled(),
+            excl_input: String::new(),
+            thumbs: HashMap::new(),
+            export_path: Data::export_dir().join("velqit-export.json").display().to_string(),
+            import_path: Data::export_dir().join("velqit-export.json").display().to_string(),
+            confirm_replace: false,
             errors,
             status: String::new(),
             quitting: false,
         };
+        clipboard::configure(&app.data.settings);
         app.dirty |= app.data.expire_notes();
+        app.auto_backup();
         ctx.request_repaint();
         app
     }
@@ -100,11 +114,16 @@ impl VelqitApp {
 
     /// Puts text on the clipboard and, if enabled, pastes it into the previous window.
     fn choose(&mut self, ctx: &egui::Context, text: String) {
-        if let Err(e) = clipboard::set_text(&text) {
+        let entry = ClipEntry { text, time: model::now(), pinned: false, kind: ClipKind::Text, image: None };
+        self.choose_entry(ctx, entry);
+    }
+
+    fn choose_entry(&mut self, ctx: &egui::Context, entry: ClipEntry) {
+        if let Err(e) = clipboard::set_entry(&entry) {
             self.status = format!("クリップボードに書き込めません: {e}");
             return;
         }
-        self.data.push_clip(text);
+        self.data.push_item(entry.kind, entry.text, entry.image);
         self.dirty = true;
         if self.data.settings.paste_after_select {
             self.hide(ctx);
@@ -151,8 +170,8 @@ impl VelqitApp {
 
         let enter = list_keys(ui, &mut self.selected, items.len());
         if enter && let Some(&i) = items.get(self.selected) {
-            let text = self.data.history[i].text.clone();
-            self.choose(&ctx, text);
+            let entry = self.data.history[i].clone();
+            self.choose_entry(&ctx, entry);
             return;
         }
 
@@ -165,6 +184,7 @@ impl VelqitApp {
             }
             for (row, &i) in items.iter().enumerate() {
                 let e = &mut self.data.history[i];
+                let visible = ui.is_rect_visible(egui::Rect::from_min_size(ui.cursor().min, egui::vec2(10.0, 40.0)));
                 ui.horizontal(|ui| {
                     if ui.selectable_label(e.pinned, if e.pinned { "★" } else { "☆" }).on_hover_text("ピン留め").clicked() {
                         e.pinned = !e.pinned;
@@ -174,12 +194,26 @@ impl VelqitApp {
                         remove = Some(i);
                     }
                     ui.weak(model::ago(e.time));
-                    let r = ui.add(egui::Button::selectable(row == self.selected, preview(&e.text, 300)).truncate());
+                    if let Some(name) = e.image.as_deref().filter(|_| e.kind == ClipKind::Image) {
+                        match visible.then(|| thumb_texture(&mut self.thumbs, ui.ctx(), name)).flatten() {
+                            Some(tex) => {
+                                ui.add(egui::Image::new(&tex).max_height(40.0));
+                            }
+                            None => {
+                                ui.allocate_space(egui::vec2(40.0, 40.0));
+                            }
+                        }
+                    }
+                    let label = match e.kind {
+                        ClipKind::Files => format!("[ファイル] {}", preview(&e.text, 300)),
+                        _ => preview(&e.text, 300),
+                    };
+                    let r = ui.add(egui::Button::selectable(row == self.selected, label).truncate());
                     if row == self.selected {
                         r.scroll_to_me(None);
                     }
                     if r.on_hover_text(preview(&e.text, 2000)).clicked() {
-                        chosen = Some(e.text.clone());
+                        chosen = Some(e.clone());
                     }
                 });
             }
@@ -188,8 +222,8 @@ impl VelqitApp {
             self.data.history.remove(i);
             self.dirty = true;
         }
-        if let Some(text) = chosen {
-            self.choose(&ctx, text);
+        if let Some(entry) = chosen {
+            self.choose_entry(&ctx, entry);
         }
         ui.horizontal(|ui| {
             ui.weak(format!("{} 件", self.data.history.len()));
@@ -480,8 +514,11 @@ impl VelqitApp {
             ui.label("ピンなしメモの自動削除（日、0 で無効）");
             changed |= ui.add(egui::DragValue::new(&mut s.note_expire_days).range(0..=3650)).changed();
         });
+        changed |= ui.checkbox(&mut s.record_images, "画像のコピーを履歴に記録する").changed();
+        changed |= ui.checkbox(&mut s.record_files, "ファイルのコピー（エクスプローラー）を履歴に記録する").changed();
         if changed {
             self.data.trim_history();
+            clipboard::configure(&self.data.settings);
             self.dirty = true;
         }
 
@@ -496,6 +533,9 @@ impl VelqitApp {
         }
 
         ui.separator();
+        self.excluded_apps_section(ui);
+
+        ui.separator();
         ui.horizontal(|ui| {
             ui.label("データの保存先:");
             ui.monospace(Data::dir().display().to_string());
@@ -507,6 +547,187 @@ impl VelqitApp {
         }
     }
 
+    fn excluded_apps_section(&mut self, ui: &mut egui::Ui) {
+        ui.heading("履歴に記録しないアプリ");
+        ui.weak("これらのアプリでコピーした内容は履歴に残しません（exe 名。例: keepass.exe）。");
+        let mut remove = None;
+        for (i, app) in self.data.settings.excluded_apps.iter().enumerate() {
+            ui.horizontal(|ui| {
+                if ui.small_button("×").clicked() {
+                    remove = Some(i);
+                }
+                ui.monospace(app);
+            });
+        }
+        let mut add = None;
+        ui.horizontal(|ui| {
+            let r = ui.add(egui::TextEdit::singleline(&mut self.excl_input).hint_text("keepass.exe").desired_width(180.0));
+            let enter = r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
+            if (ui.button("追加").clicked() || enter) && !self.excl_input.trim().is_empty() {
+                add = Some(clipboard::normalize_app(&self.excl_input));
+                self.excl_input.clear();
+            }
+        });
+        let last = clipboard::last_source();
+        if !last.is_empty() {
+            ui.horizontal(|ui| {
+                ui.weak("直近のコピー元:");
+                ui.monospace(&last);
+                if !self.data.settings.excluded_apps.contains(&last) && ui.small_button("除外に追加").clicked() {
+                    add = Some(last.clone());
+                }
+            });
+        } else if !cfg!(windows) {
+            ui.weak("※ コピー元アプリの判定は Windows のみ対応です。");
+        }
+        let ex = &mut self.data.settings.excluded_apps;
+        let mut changed = false;
+        if let Some(i) = remove {
+            ex.remove(i);
+            changed = true;
+        }
+        if let Some(a) = add.filter(|a| !a.is_empty() && !ex.contains(a)) {
+            ex.push(a);
+            changed = true;
+        }
+        if changed {
+            clipboard::configure(&self.data.settings);
+            self.dirty = true;
+        }
+    }
+
+    fn data_tab(&mut self, ui: &mut egui::Ui) {
+        egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
+            ui.heading("バックアップ");
+            ui.horizontal(|ui| {
+                self.dirty |= ui.checkbox(&mut self.data.settings.auto_backup, "1日1回、自動でバックアップする").changed();
+                ui.label("保存する世代数");
+                self.dirty |= ui.add(egui::DragValue::new(&mut self.data.settings.backup_keep).range(1..=100)).changed();
+            });
+            if ui.button("今すぐバックアップ").clicked() {
+                self.backup_now();
+            }
+            ui.weak(format!("保存先: {}（画像はバックアップに含まれません）", Data::backups_dir().display()));
+            let mut restore = None;
+            for b in Data::list_backups(&Data::backups_dir()) {
+                ui.horizontal(|ui| {
+                    if ui.small_button("復元").on_hover_text("現在のデータを置き換えます（復元前に自動でバックアップ）").clicked() {
+                        restore = Some(b.path.clone());
+                    }
+                    ui.monospace(b.path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default());
+                    ui.weak(model::ago(b.time));
+                });
+            }
+            if let Some(path) = restore {
+                match Data::load_file(&path) {
+                    Ok(d) => {
+                        self.backup_now();
+                        self.replace_data(d);
+                        self.status = "バックアップから復元しました".into();
+                    }
+                    Err(e) => self.status = e,
+                }
+            }
+
+            ui.separator();
+            ui.heading("エクスポート");
+            ui.horizontal(|ui| {
+                ui.label("出力先");
+                ui.add(egui::TextEdit::singleline(&mut self.export_path).desired_width(f32::INFINITY));
+            });
+            ui.horizontal(|ui| {
+                if ui.button("JSON で書き出す（全データ）").clicked() {
+                    let r = serde_json::to_vec_pretty(&self.data).map_err(|e| e.to_string());
+                    self.write_export(r);
+                }
+                if ui.button("Markdown で書き出す（スニペット・メモ・ピン留め）").clicked() {
+                    let md = self.data.to_markdown().into_bytes();
+                    self.write_export(Ok(md));
+                }
+            });
+
+            ui.separator();
+            ui.heading("インポート");
+            ui.horizontal(|ui| {
+                ui.label("読み込むファイル");
+                ui.add(egui::TextEdit::singleline(&mut self.import_path).desired_width(f32::INFINITY));
+            });
+            ui.horizontal(|ui| {
+                if ui.button("追加で読み込む").on_hover_text("重複を除いて履歴・スニペット・メモを追加。設定は変えません").clicked() {
+                    match Data::load_file(std::path::Path::new(&self.import_path)) {
+                        Ok(d) => {
+                            self.data.merge(d);
+                            self.dirty = true;
+                            self.status = "読み込みました".into();
+                        }
+                        Err(e) => self.status = e,
+                    }
+                }
+                if self.confirm_replace {
+                    if ui.button("本当に置き換える").clicked() {
+                        self.confirm_replace = false;
+                        match Data::load_file(std::path::Path::new(&self.import_path)) {
+                            Ok(d) => {
+                                self.backup_now();
+                                self.replace_data(d);
+                                self.status = "置き換えました".into();
+                            }
+                            Err(e) => self.status = e,
+                        }
+                    }
+                    if ui.button("やめる").clicked() {
+                        self.confirm_replace = false;
+                    }
+                } else if ui.button("設定も含めて置き換える…").clicked() {
+                    self.confirm_replace = true;
+                }
+            });
+        });
+    }
+
+    fn write_export(&mut self, bytes: Result<Vec<u8>, String>) {
+        let path = std::path::PathBuf::from(&self.export_path);
+        let result = bytes.and_then(|b| {
+            if let Some(dir) = path.parent() {
+                std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+            }
+            std::fs::write(&path, b).map_err(|e| e.to_string())
+        });
+        self.status = match result {
+            Ok(()) => format!("書き出しました: {}", path.display()),
+            Err(e) => format!("書き出しに失敗しました: {e}"),
+        };
+    }
+
+    fn backup_now(&mut self) {
+        match self.data.backup_to(&Data::backups_dir(), self.data.settings.backup_keep) {
+            Ok(p) => self.status = format!("バックアップしました: {}", p.display()),
+            Err(e) => self.status = format!("バックアップに失敗しました: {e}"),
+        }
+    }
+
+    /// Writes a backup when the newest one is more than a day old (and there is data worth saving).
+    fn auto_backup(&mut self) {
+        if !self.data.settings.auto_backup || self.data.is_empty() {
+            return;
+        }
+        let latest = Data::list_backups(&Data::backups_dir()).first().map(|b| b.time);
+        if latest.is_none_or(|t| model::now().saturating_sub(t) > 86400) {
+            self.backup_now();
+        }
+    }
+
+    fn replace_data(&mut self, d: Data) {
+        self.stop_capture();
+        self.data = d;
+        self.draft_hotkeys = self.data.settings.hotkeys.clone();
+        self.draft_remaps = self.data.settings.remaps.clone();
+        self.note_sel = None;
+        self.snippet_sel = None;
+        clipboard::configure(&self.data.settings);
+        self.apply_settings();
+    }
+
     fn apply_settings(&mut self) {
         self.errors = self.platform.apply(&self.data.settings);
         self.status = if self.errors.is_empty() { "適用しました".into() } else { String::new() };
@@ -516,8 +737,14 @@ impl VelqitApp {
 
 impl eframe::App for VelqitApp {
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
-        while let Ok(text) = self.clip_rx.try_recv() {
-            self.data.push_clip(text);
+        while let Ok(item) = self.clip_rx.try_recv() {
+            match item {
+                ClipItem::Text(t) => self.data.push_item(ClipKind::Text, t, None),
+                ClipItem::Files(f) => self.data.push_item(ClipKind::Files, f.join("\n"), None),
+                ClipItem::Image { name, w, h } => {
+                    self.data.push_item(ClipKind::Image, format!("画像 {w}×{h}"), Some(name))
+                }
+            }
             self.dirty = true;
         }
         while let Ok(ev) = self.ev_rx.try_recv() {
@@ -541,6 +768,7 @@ impl eframe::App for VelqitApp {
         if self.last_expire.elapsed() > Duration::from_secs(60) {
             self.last_expire = Instant::now();
             self.dirty |= self.data.expire_notes();
+            self.auto_backup();
         }
         if self.dirty && self.last_save.elapsed() > Duration::from_secs(1) {
             self.save();
@@ -566,6 +794,7 @@ impl eframe::App for VelqitApp {
                     (Tab::Snippets, "スニペット"),
                     (Tab::Notes, "メモ"),
                     (Tab::Remap, "キーリマップ"),
+                    (Tab::Data, "データ"),
                     (Tab::Settings, "設定"),
                 ] {
                     if ui.selectable_label(self.tab == tab, label).clicked() && self.tab != tab {
@@ -595,6 +824,7 @@ impl eframe::App for VelqitApp {
             Tab::Snippets => self.snippets_tab(ui),
             Tab::Notes => self.notes_tab(ui),
             Tab::Remap => self.remap_tab(ui),
+            Tab::Data => self.data_tab(ui),
             Tab::Settings => self.settings_tab(ui),
         });
     }
@@ -616,6 +846,18 @@ fn list_keys(ui: &egui::Ui, selected: &mut usize, len: usize) -> bool {
         }
         i.consume_key(egui::Modifiers::NONE, Key::Enter)
     })
+}
+
+/// Loads (once) the thumbnail texture for a stored image.
+fn thumb_texture(
+    cache: &mut HashMap<String, Option<egui::TextureHandle>>,
+    ctx: &egui::Context,
+    name: &str,
+) -> Option<egui::TextureHandle> {
+    cache
+        .entry(name.to_string())
+        .or_insert_with(|| clipboard::load_thumbnail(name).map(|img| ctx.load_texture(name, img, Default::default())))
+        .clone()
 }
 
 fn preview(text: &str, max: usize) -> String {

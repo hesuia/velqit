@@ -33,6 +33,11 @@ pub fn clipboard_is_sensitive() -> bool {
     false
 }
 
+/// Executable name (lower case) of the app that owns the clipboard, if known.
+pub fn clipboard_source_exe() -> Option<String> {
+    None
+}
+
 pub fn ensure_single_instance() -> bool {
     true
 }
