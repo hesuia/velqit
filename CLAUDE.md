@@ -31,5 +31,5 @@ Development happens in WSL; the Windows build is cross-compiled and run on the W
 ## Conventions
 
 - Commit messages and code comments in English; user-facing UI strings in Japanese.
-- Commit directly to `main`.
+- Develop and commit on `dev`. `main` holds releases only: merge `dev` into `main` (`git merge --no-ff dev`) when a body of work is complete or the version is bumped, then switch back to `dev`. Never commit directly to `main`.
 - Windows test needs only one velqit instance (single-instance mutex); the user may have their own copy running, so ask before killing it.
