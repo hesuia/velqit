@@ -93,7 +93,9 @@ impl VelqitApp {
             .hint_text("タイトル（空なら本文の1行目）")
             .desired_width(f32::INFINITY);
         changed |= ui.add(title).changed();
+        let mut open_window = false;
         ui.horizontal(|ui| {
+            open_window = primary_button(ui, "別ウィンドウで開く").on_hover_text("編集とMarkdownプレビューができる、最前面のウィンドウで開く").clicked();
             let pin = if n.pinned { "★ ピン留め中" } else { "☆ ピン留め" };
             changed |= ui.toggle_value(&mut n.pinned, pin).on_hover_text("一覧の上に固定し、自動削除の対象から外す").changed();
             if ui.button("本文をコピー").clicked() {
@@ -122,6 +124,10 @@ impl VelqitApp {
         if changed {
             n.updated = model::now();
             self.dirty = true;
+        }
+        if open_window {
+            let id = n.id;
+            self.open_note_window(id);
         }
         if delete {
             self.data.notes.remove(idx);

@@ -3,6 +3,7 @@
 
 mod clipboard_tab;
 mod data_tab;
+mod note_window;
 mod notes_tab;
 mod remap_tab;
 mod settings_tab;
@@ -14,6 +15,7 @@ use crate::model::{self, ClipEntry, ClipFilter, ClipKind, Data, Hotkeys, Note, P
 use crate::platform::{self, Event, HotkeyAction, Platform};
 use crossbeam_channel::Receiver;
 use eframe::egui::{self, Align, Key, Layout, RichText, ViewportCommand};
+use note_window::NoteWindow;
 use snippets_tab::SnippetSort;
 use std::time::{Duration, Instant};
 use widgets::key_hints;
@@ -73,6 +75,8 @@ pub struct VelqitApp {
     snippet_sel: Option<usize>,
     note_sel: Option<u64>,
     focus_note: bool,
+    /// Notes open in their own windows.
+    note_windows: Vec<NoteWindow>,
 
     /// Hotkeys and remaps being edited; applied with an explicit button.
     draft_hotkeys: Hotkeys,
@@ -117,6 +121,7 @@ impl VelqitApp {
             snippet_sel: None,
             note_sel: None,
             focus_note: false,
+            note_windows: Vec::new(),
             autostart: platform::autostart_enabled(),
             excl_input: String::new(),
             export_path: Data::export_dir().join("velqit-export.json").display().to_string(),
@@ -239,6 +244,7 @@ impl VelqitApp {
         self.draft_hotkeys = self.data.settings.hotkeys.clone();
         self.draft_remaps = self.data.settings.remaps.clone();
         self.note_sel = None;
+        self.note_windows.clear();
         self.snippet_sel = None;
         clipboard::configure(&self.data.settings);
         self.apply_settings();
@@ -398,6 +404,7 @@ impl eframe::App for VelqitApp {
             Tab::Data => self.data_tab(ui),
             Tab::Settings => self.settings_tab(ui),
         });
+        self.note_windows(&ctx);
     }
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {

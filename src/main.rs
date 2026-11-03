@@ -4,6 +4,7 @@ mod app;
 mod clipboard;
 mod fonts;
 mod keys;
+mod markdown;
 mod model;
 mod platform;
 mod remap;
