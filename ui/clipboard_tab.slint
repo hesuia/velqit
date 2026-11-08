@@ -5,7 +5,6 @@ export global Clip {
     in property <[ListItem]> rows;
     in-out property <int> selected: -1;
     in property <string> count;
-    in-out property <bool> show-detail: true;
     in-out property <string> search;
     in property <string> choose-label: "貼り付け";
     in property <string> search-hint: "本文・ウィンドウ名で検索…";
@@ -44,7 +43,6 @@ export global Clip {
     callback filter-changed(int, int);
     callback filters-toggled();
     callback clear-filters();
-    callback detail-toggled();
     callback clear-unpinned();
     callback choose();
     callback toggle-pin();
@@ -165,7 +163,7 @@ component ListPane inherits NavScope {
         alignment: start;
         CheckBox { text: "ピンのみ"; checked <=> Clip.pinned-only; toggled => { Clip.filters-toggled(); } }
         CheckBox { text: "編集済みのみ"; checked <=> Clip.edited-only; toggled => { Clip.filters-toggled(); } }
-        if Clip.filter-active: Button { text: "× 解除"; clicked => { Clip.clear-filters(); } }
+        Button { text: "× 解除"; visible: Clip.filter-active; clicked => { Clip.clear-filters(); } }
     }
     Rectangle { height: 1px; background: Palette.border; }
     if Clip.rows.length == 0: EmptyState {
@@ -189,7 +187,6 @@ component ListPane inherits NavScope {
     HorizontalLayout {
         spacing: 10px;
         Dim { text: Clip.count; vertical-alignment: center; }
-        CheckBox { text: "詳細パネル"; checked <=> Clip.show-detail; toggled => { Clip.detail-toggled(); } }
         Rectangle { horizontal-stretch: 1; }
         ConfirmButton { text: "ピン以外を削除"; key: Clip.select-key; confirmed => { Clip.clear-unpinned(); } }
     }
@@ -200,7 +197,7 @@ export component ClipboardTab inherits Rectangle {
     HorizontalLayout {
         spacing: 12px;
         padding: 8px;
-        pane := ListPane { width: Clip.show-detail ? (root.width - 40px) * 0.55 : root.width - 16px; }
-        if Clip.show-detail: Detail { horizontal-stretch: 1; min-width: 0px; preferred-width: 0px; }
+        pane := ListPane { width: (root.width - 40px) * 0.38; }
+        Detail { horizontal-stretch: 1; min-width: 0px; preferred-width: 0px; }
     }
 }

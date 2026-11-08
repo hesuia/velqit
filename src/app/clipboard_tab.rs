@@ -27,11 +27,7 @@ pub fn setup(w: &MainWindow) {
             let Some(k) = s.clip_rows.get(row as usize).copied().flatten() else { return };
             s.clip_sel = k;
             s.confirm_key += 1;
-            if s.data_show_detail() {
-                s.clip_refresh();
-            } else {
-                s.clip_choose_selected();
-            }
+            s.clip_refresh();
         });
     });
     c.on_row_double_clicked(|row| {
@@ -91,13 +87,6 @@ pub fn setup(w: &MainWindow) {
             s.clip_filter = model::ClipFilter { query: s.clip_filter.query.clone(), ..Default::default() };
             s.clip_sel = 0;
             s.clip_refresh();
-        });
-    });
-    c.on_detail_toggled(|| {
-        with_state(|s| {
-            s.clip_edit = None;
-            s.refresh_tab();
-            s.refresh_shell();
         });
     });
     c.on_clear_unpinned(|| {

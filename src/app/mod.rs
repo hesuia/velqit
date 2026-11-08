@@ -373,8 +373,7 @@ impl State {
         let mut v = match self.tab {
             Tab::Clipboard if self.clip_edit.is_some() => vec![hint("Esc", "編集をやめる")],
             Tab::Clipboard => {
-                let click = if self.data_show_detail() { "ダブルクリック" } else { "クリック" };
-                vec![hint("↑↓", "選択"), hint("Enter", choose), hint(click, choose), hint("右クリック", "ピン留め・削除"), hint("Esc", "閉じる")]
+                vec![hint("↑↓", "選択"), hint("Enter", choose), hint("ダブルクリック", choose), hint("右クリック", "ピン留め・削除"), hint("Esc", "閉じる")]
             }
             Tab::Snippets => vec![hint("↑↓", "選択"), hint("Enter", choose), hint("ダブルクリック", choose), hint("Esc", "閉じる")],
             _ => Vec::new(),
@@ -383,10 +382,6 @@ impl State {
             v.push(hint(key, if self.tab == Tab::Notes { "どこからでも新規メモ" } else { "どこからでも開く" }));
         }
         shell.set_hints(text::model_of(v));
-    }
-
-    fn data_show_detail(&self) -> bool {
-        self.win().global::<crate::Clip>().get_show_detail()
     }
 
     /// The hotkey that opens `tab`, if any, for hints in the UI.
