@@ -1,23 +1,92 @@
+import { Palette } from "std-widgets.slint";
+import { Shell, Hint, KeyCap, Dim } from "common.slint";
+import { ClipboardTab } from "clipboard_tab.slint";
+import { SnippetsTab } from "snippets_tab.slint";
+import { NotesTab } from "notes_tab.slint";
+import { RemapTab } from "remap_tab.slint";
+import { DataTabView } from "data_tab.slint";
+import { SettingsTabView } from "settings_tab.slint";
+
+export { Shell, Hint }
+export { Clip } from "clipboard_tab.slint";
+export { Snip } from "snippets_tab.slint";
+export { Notes } from "notes_tab.slint";
+export { Remap, RemapRow, Example } from "remap_tab.slint";
+export { DataTab, BackupRow } from "data_tab.slint";
+export { SettingsTab } from "settings_tab.slint";
+export { NoteWindow, MdBlock } from "note_window.slint";
+
+component TabButton inherits Rectangle {
+    in property <string> text;
+    in property <bool> active;
+    callback clicked;
+    height: 30px;
+    min-width: t.preferred-width + 24px;
+    border-radius: 4px;
+    background: root.active ? Palette.accent-background.with-alpha(0.35) : (ta.has-hover ? Palette.foreground.with-alpha(0.08) : transparent);
+    t := Text { text: root.text; font-size: 14px; horizontal-alignment: center; vertical-alignment: center; }
+    ta := TouchArea { clicked => { root.clicked(); } }
+}
+
 export component MainWindow inherits Window {
     title: "velqit";
     default-font-family: "Yu Gothic UI";
-    preferred-width: 760px;
-    preferred-height: 520px;
-    min-width: 420px;
-    min-height: 300px;
-    in property <string> status;
+    default-font-size: 13px;
+    preferred-width: 920px;
+    preferred-height: 600px;
+    min-width: 520px;
+    min-height: 360px;
+    background: Palette.background;
 
-    VerticalLayout {
-        padding: 12px;
-        spacing: 8px;
-        Text {
-            text: "velqit (Slint 移行中)";
-            font-size: 16px;
+    FocusScope {
+        key-pressed(e) => {
+            if e.text == Key.Escape { Shell.escape(); return accept; }
+            reject
         }
-        Text {
-            text: root.status;
-            color: #888;
-            font-size: 12px;
+        VerticalLayout {
+            padding: 6px;
+            spacing: 4px;
+            HorizontalLayout {
+                spacing: 2px;
+                TabButton { text: "クリップボード"; active: Shell.current-tab == 0; clicked => { Shell.tab-selected(0); } }
+                TabButton { text: "スニペット"; active: Shell.current-tab == 1; clicked => { Shell.tab-selected(1); } }
+                TabButton { text: "メモ"; active: Shell.current-tab == 2; clicked => { Shell.tab-selected(2); } }
+                Rectangle { horizontal-stretch: 1; }
+                TabButton { text: "キーリマップ"; active: Shell.current-tab == 3; clicked => { Shell.tab-selected(3); } }
+                TabButton { text: "データ"; active: Shell.current-tab == 4; clicked => { Shell.tab-selected(4); } }
+                TabButton { text: "設定"; active: Shell.current-tab == 5; clicked => { Shell.tab-selected(5); } }
+            }
+            Rectangle { height: 1px; background: Palette.border; }
+            Rectangle {
+                vertical-stretch: 1;
+                if Shell.current-tab == 0: ClipboardTab { }
+                if Shell.current-tab == 1: SnippetsTab { }
+                if Shell.current-tab == 2: NotesTab { }
+                if Shell.current-tab == 3: RemapTab { }
+                if Shell.current-tab == 4: DataTabView { }
+                if Shell.current-tab == 5: SettingsTabView { }
+            }
+            if Shell.errors != "" || Shell.status != "" || Shell.hints.length > 0: Rectangle { height: 1px; background: Palette.border; }
+            if Shell.errors != "": Text { text: Shell.errors; color: #e06c68; wrap: word-wrap; }
+            if Shell.status != "": HorizontalLayout {
+                spacing: 6px;
+                Rectangle {
+                    width: 20px;
+                    Text { text: "×"; horizontal-alignment: center; vertical-alignment: center; }
+                    TouchArea { clicked => { Shell.clear-status(); } }
+                }
+                Text { text: Shell.status; overflow: elide; vertical-alignment: center; }
+            }
+            if Shell.hints.length > 0: HorizontalLayout {
+                spacing: 4px;
+                alignment: start;
+                for h in Shell.hints: HorizontalLayout {
+                    spacing: 4px;
+                    KeyCap { key: h.key; }
+                    Dim { text: h.what; vertical-alignment: center; }
+                    Rectangle { width: 6px; }
+                }
+            }
         }
     }
 }

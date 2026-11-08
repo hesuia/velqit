@@ -1,0 +1,469 @@
+//! The Slint side: owns the shared data, creates windows lazily and reacts to platform events.
+//!
+//! No window exists until the first hotkey / tray action (or startup without `--hidden`),
+//! which keeps the resident memory of a hidden tray app small. Each tab has its own module with
+//! a `setup` (registers the Slint callbacks once) and a `refresh` (pushes data into the UI).
+//! All UI state lives in `State`, reached through the thread-local `STATE`.
+
+mod clipboard_tab;
+mod data_tab;
+mod markdown;
+mod note_window;
+mod notes_tab;
+mod remap_tab;
+mod settings_tab;
+mod snippets_tab;
+mod text;
+
+use crate::clipboard::{self, ClipItem};
+use crate::model::{self, ClipEntry, ClipFilter, ClipKind, Data, Hotkeys, Note, Period, RemapRule, Source, VELQIT};
+use crate::platform::{self, Event, HotkeyAction, Platform, Waker};
+use crate::{Hint, MainWindow, Shell};
+use crossbeam_channel::Receiver;
+use slint::{ComponentHandle, Timer, TimerMode};
+use snippets_tab::SnippetSort;
+use std::cell::RefCell;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Tab {
+    Clipboard = 0,
+    Snippets = 1,
+    Notes = 2,
+    Remap = 3,
+    Data = 4,
+    Settings = 5,
+}
+
+impl Tab {
+    fn from_index(i: i32) -> Tab {
+        match i {
+            0 => Tab::Clipboard,
+            1 => Tab::Snippets,
+            2 => Tab::Notes,
+            3 => Tab::Remap,
+            4 => Tab::Data,
+            _ => Tab::Settings,
+        }
+    }
+}
+
+pub struct State {
+    data: Data,
+    dirty: bool,
+    platform: Platform,
+    clip_rx: Receiver<ClipItem>,
+    ev_rx: Receiver<Event>,
+    window: Option<MainWindow>,
+    last_expire: Instant,
+    errors: Vec<String>,
+    status: String,
+    tab: Tab,
+    /// What velqit itself last put on the clipboard, so the watcher's echo is not counted again.
+    self_set: Option<(ClipKind, String)>,
+
+    // clipboard tab
+    clip_filter: ClipFilter,
+    /// History indices shown, in order, and the cursor into that list.
+    clip_items: Vec<usize>,
+    clip_rows: Vec<Option<usize>>,
+    clip_sel: usize,
+    clip_edit: Option<(ClipKind, String)>,
+    // snippets tab
+    snip_sort: SnippetSort,
+    snip_items: Vec<usize>,
+    snip_sel: Option<usize>,
+    // notes tab
+    note_period: Period,
+    note_sel: Option<u64>,
+    note_rows: Vec<Option<u64>>,
+    note_wins: Vec<note_window::NoteWin>,
+    // remap tab
+    draft_remaps: Vec<RemapRule>,
+    capturing: Option<(usize, bool)>,
+    // settings tab
+    draft_hotkeys: Hotkeys,
+    // bumped to disarm "really?" buttons
+    confirm_key: i32,
+    focus_token: i32,
+}
+
+thread_local! {
+    static STATE: RefCell<Option<State>> = const { RefCell::new(None) };
+    static TIMER: RefCell<Option<Timer>> = const { RefCell::new(None) };
+}
+
+/// Runs `f` on the state. Returns `None` if the state is not ready or already borrowed
+/// (a Slint callback fired synchronously from inside another state update).
+pub fn with_state<R>(f: impl FnOnce(&mut State) -> R) -> Option<R> {
+    STATE.with(|s| s.try_borrow_mut().ok().and_then(|mut s| s.as_mut().map(f)))
+}
+
+/// Runs the event loop until the user quits from the tray.
+pub fn run(data: Data, start_hidden: bool) {
+    // The platform code needs the event loop to exist (it removes winit's raw-input
+    // registration), so everything else starts from inside the loop.
+    Timer::single_shot(Duration::ZERO, move || start(data, start_hidden));
+    slint::run_event_loop_until_quit().expect("event loop");
+    with_state(|s| {
+        s.save();
+        s.platform.shutdown();
+    });
+}
+
+fn start(data: Data, start_hidden: bool) {
+    let (clip_tx, clip_rx) = crossbeam_channel::unbounded();
+    let (ev_tx, ev_rx) = crossbeam_channel::unbounded();
+    // Background threads queue work, then ask the UI thread to drain it.
+    let wake: Waker = Arc::new(|| {
+        let _ = slint::invoke_from_event_loop(pump);
+    });
+    clipboard::configure(&data.settings);
+    clipboard::spawn_watcher(clip_tx, wake.clone());
+    let platform = Platform::start(wake, ev_tx);
+    let errors = platform.apply(&data.settings);
+    let mut state = State {
+        draft_hotkeys: data.settings.hotkeys.clone(),
+        draft_remaps: data.settings.remaps.clone(),
+        data,
+        dirty: false,
+        platform,
+        clip_rx,
+        ev_rx,
+        window: None,
+        last_expire: Instant::now(),
+        errors,
+        status: String::new(),
+        tab: Tab::Clipboard,
+        self_set: None,
+        clip_filter: ClipFilter::default(),
+        clip_items: Vec::new(),
+        clip_rows: Vec::new(),
+        clip_sel: 0,
+        clip_edit: None,
+        snip_sort: SnippetSort::Name,
+        snip_items: Vec::new(),
+        snip_sel: None,
+        note_period: Period::All,
+        note_sel: None,
+        note_rows: Vec::new(),
+        note_wins: Vec::new(),
+        capturing: None,
+        confirm_key: 0,
+        focus_token: 0,
+    };
+    state.dirty |= state.data.expire_notes();
+    state.auto_backup();
+    STATE.with(|s| *s.borrow_mut() = Some(state));
+    // Periodic work: debounced save, note expiry, daily backup.
+    let timer = Timer::default();
+    timer.start(TimerMode::Repeated, Duration::from_secs(1), || {
+        with_state(State::tick);
+    });
+    TIMER.with(|t| *t.borrow_mut() = Some(timer));
+    if !start_hidden {
+        with_state(|s| s.show(Tab::Clipboard));
+    }
+}
+
+/// Drains what the background threads queued. Runs on the UI thread.
+fn pump() {
+    with_state(|s| {
+        while let Ok(item) = s.clip_rx.try_recv() {
+            if s.self_set.take().is_some_and(|(k, t)| k == item.kind && t == item.text) {
+                continue;
+            }
+            s.data.push_item(item.kind, item.text, item.source);
+            s.dirty = true;
+            if s.tab == Tab::Clipboard && s.window_visible() {
+                s.clip_refresh();
+            }
+        }
+        s.remap_poll_capture();
+    });
+    let events: Vec<Event> = with_state(|s| s.ev_rx.try_iter().collect()).unwrap_or_default();
+    for ev in events {
+        match ev {
+            Event::Hotkey(HotkeyAction::Clipboard) => {
+                with_state(|s| s.show(Tab::Clipboard));
+            }
+            Event::Hotkey(HotkeyAction::Snippets) => {
+                with_state(|s| s.show(Tab::Snippets));
+            }
+            Event::Hotkey(HotkeyAction::NewNote) => {
+                with_state(|s| {
+                    s.new_note();
+                    s.show(Tab::Notes);
+                });
+            }
+            Event::TrayOpen => {
+                with_state(|s| {
+                    let tab = s.tab;
+                    s.show(tab);
+                });
+            }
+            Event::TrayQuit => {
+                let _ = slint::quit_event_loop();
+            }
+        }
+    }
+}
+
+impl State {
+    fn win(&self) -> &MainWindow {
+        self.window.as_ref().expect("main window")
+    }
+
+    fn window_visible(&self) -> bool {
+        self.window.as_ref().is_some_and(|w| w.window().is_visible())
+    }
+
+    fn tick(&mut self) {
+        if self.last_expire.elapsed() > Duration::from_secs(60) {
+            self.last_expire = Instant::now();
+            if self.data.expire_notes() {
+                self.dirty = true;
+                self.sync_note_windows();
+            }
+            self.auto_backup();
+        }
+        if self.dirty {
+            self.save();
+        }
+    }
+
+    fn save(&mut self) {
+        match self.data.save() {
+            Ok(()) => self.dirty = false,
+            Err(e) => self.set_status(format!("保存に失敗しました: {e}")),
+        }
+    }
+
+    pub fn set_status(&mut self, msg: impl Into<String>) {
+        self.status = msg.into();
+        self.refresh_shell();
+    }
+
+    fn backup_now(&mut self) {
+        match self.data.backup_to(&Data::backups_dir(), self.data.settings.backup_keep) {
+            Ok(p) => self.set_status(format!("バックアップしました: {}", p.display())),
+            Err(e) => self.set_status(format!("バックアップに失敗しました: {e}")),
+        }
+    }
+
+    /// Writes a backup when the newest one is more than a day old (and there is data worth saving).
+    fn auto_backup(&mut self) {
+        if !self.data.settings.auto_backup || self.data.is_empty() {
+            return;
+        }
+        let latest = Data::list_backups(&Data::backups_dir()).first().map(|b| b.time);
+        if latest.is_none_or(|t| model::now().saturating_sub(t) > 86400) {
+            self.backup_now();
+        }
+    }
+
+    /// Creates the window on first use and wires up all callbacks.
+    fn ensure_window(&mut self) {
+        if self.window.is_some() {
+            return;
+        }
+        let w = MainWindow::new().expect("create window");
+        // The close button only hides; quitting is done from the tray or the settings tab.
+        w.window().on_close_requested(|| {
+            with_state(State::hide);
+            slint::CloseRequestResponse::KeepWindowShown
+        });
+        let shell = w.global::<Shell>();
+        shell.on_tab_selected(|i| {
+            with_state(|s| s.go(Tab::from_index(i)));
+        });
+        shell.on_clear_status(|| {
+            with_state(|s| s.set_status(""));
+        });
+        shell.on_escape(|| {
+            with_state(State::escape);
+        });
+        clipboard_tab::setup(&w);
+        snippets_tab::setup(&w);
+        notes_tab::setup(&w);
+        remap_tab::setup(&w);
+        data_tab::setup(&w);
+        settings_tab::setup(&w);
+        self.window = Some(w);
+    }
+
+    /// Shows the window on `tab`, as after a hotkey or a tray click.
+    fn show(&mut self, tab: Tab) {
+        self.ensure_window();
+        // A hotkey should always show the newest items.
+        self.clip_filter = ClipFilter::default();
+        self.go(tab);
+        let w = self.win();
+        let _ = w.show();
+        w.window().set_minimized(false);
+        // winit may re-register raw input when a window is created, which silences the keyboard hook.
+        platform::reapply_raw_input_fix();
+    }
+
+    fn hide(&mut self) {
+        self.stop_capture();
+        if let Some(w) = &self.window {
+            let _ = w.hide();
+        }
+    }
+
+    /// Switches tabs inside the window.
+    fn go(&mut self, tab: Tab) {
+        self.stop_capture();
+        self.tab = tab;
+        self.clip_sel = 0;
+        self.clip_edit = None;
+        self.confirm_key += 1;
+        self.focus_token += 1;
+        let w = self.win();
+        w.global::<Shell>().set_current_tab(tab as i32);
+        w.global::<Shell>().set_focus_token(self.focus_token);
+        self.win().global::<crate::Clip>().set_search("".into());
+        self.win().global::<crate::Snip>().set_search("".into());
+        self.win().global::<crate::Notes>().set_search("".into());
+        self.clip_filter.query.clear();
+        self.refresh_tab();
+        self.refresh_shell();
+    }
+
+    fn escape(&mut self) {
+        match self.tab {
+            Tab::Clipboard if self.clip_edit.is_some() => {
+                self.clip_edit = None;
+                self.clip_refresh();
+            }
+            Tab::Clipboard | Tab::Snippets => self.hide(),
+            _ => {}
+        }
+    }
+
+    pub fn refresh_tab(&mut self) {
+        match self.tab {
+            Tab::Clipboard => self.clip_refresh(),
+            Tab::Snippets => self.snip_refresh(true),
+            Tab::Notes => self.notes_refresh(true),
+            Tab::Remap => self.remap_refresh(),
+            Tab::Data => self.data_refresh(),
+            Tab::Settings => self.settings_refresh(),
+        }
+    }
+
+    /// Status line, errors and the keyboard hints of the current tab.
+    pub fn refresh_shell(&self) {
+        let Some(w) = &self.window else { return };
+        let shell = w.global::<Shell>();
+        shell.set_status(self.status.as_str().into());
+        shell.set_errors(self.errors.join("\n").into());
+        let hint = |k: &str, what: &str| Hint { key: k.into(), what: what.into() };
+        let choose = self.choose_label();
+        let mut v = match self.tab {
+            Tab::Clipboard if self.clip_edit.is_some() => vec![hint("Esc", "編集をやめる")],
+            Tab::Clipboard => {
+                let click = if self.data_show_detail() { "ダブルクリック" } else { "クリック" };
+                vec![hint("↑↓", "選択"), hint("Enter", choose), hint(click, choose), hint("右クリック", "ピン留め・削除"), hint("Esc", "閉じる")]
+            }
+            Tab::Snippets => vec![hint("↑↓", "選択"), hint("Enter", choose), hint("ダブルクリック", choose), hint("Esc", "閉じる")],
+            _ => Vec::new(),
+        };
+        if let Some(key) = self.hotkey_for(self.tab) {
+            v.push(hint(key, if self.tab == Tab::Notes { "どこからでも新規メモ" } else { "どこからでも開く" }));
+        }
+        shell.set_hints(text::model_of(v));
+    }
+
+    fn data_show_detail(&self) -> bool {
+        self.win().global::<crate::Clip>().get_show_detail()
+    }
+
+    /// The hotkey that opens `tab`, if any, for hints in the UI.
+    fn hotkey_for(&self, tab: Tab) -> Option<&str> {
+        let h = &self.data.settings.hotkeys;
+        let key = match tab {
+            Tab::Clipboard => &h.clipboard,
+            Tab::Snippets => &h.snippets,
+            Tab::Notes => &h.new_note,
+            _ => return None,
+        };
+        (!key.trim().is_empty()).then_some(key.as_str())
+    }
+
+    /// What choosing an item does, as a button label.
+    fn choose_label(&self) -> &'static str {
+        if self.data.settings.paste_after_select { "貼り付け" } else { "コピー" }
+    }
+
+    /// Recording swallows every key, so it must never outlive the remap tab being visible.
+    fn stop_capture(&mut self) {
+        if self.capturing.take().is_some() {
+            self.platform.cancel_capture();
+        }
+    }
+
+    fn choose_snippet(&mut self, i: usize) {
+        let s = &mut self.data.snippets[i];
+        s.last_used = model::now();
+        s.uses = s.uses.saturating_add(1);
+        let source = Source::new(VELQIT, format!("スニペット「{}」", s.name));
+        let entry = ClipEntry::new(ClipKind::Text, s.body.clone(), source);
+        self.choose_entry(entry);
+    }
+
+    /// Puts an entry on the clipboard and, if enabled, pastes it into the previous window.
+    fn choose_entry(&mut self, entry: ClipEntry) {
+        if let Err(e) = clipboard::set_entry(&entry) {
+            self.set_status(format!("クリップボードに書き込めません: {e}"));
+            return;
+        }
+        self.self_set = Some((entry.kind, entry.text.clone()));
+        // A reused history entry carries its own source, so its origin is kept.
+        self.data.push_item(entry.kind, entry.text, entry.source);
+        self.dirty = true;
+        if self.data.settings.paste_after_select {
+            self.hide();
+            self.platform.paste_to_previous();
+        } else {
+            self.set_status("コピーしました");
+            self.refresh_tab();
+        }
+    }
+
+    fn new_note(&mut self) {
+        let id = self.data.notes.iter().map(|n| n.id).max().unwrap_or(0) + 1;
+        let t = model::now();
+        self.data.notes.push(Note { id, title: String::new(), body: String::new(), created: t, updated: t, pinned: false, source: Source::default() });
+        self.note_sel = Some(id);
+        self.dirty = true;
+        if self.window.is_some() {
+            self.win().global::<crate::Notes>().set_search("".into());
+            self.note_period = Period::All;
+            self.notes_refresh(true);
+            self.focus_note_body();
+        }
+    }
+
+    fn replace_data(&mut self, d: Data) {
+        self.stop_capture();
+        self.data = d;
+        self.draft_hotkeys = self.data.settings.hotkeys.clone();
+        self.draft_remaps = self.data.settings.remaps.clone();
+        self.note_sel = None;
+        self.note_wins.clear();
+        self.snip_sel = None;
+        clipboard::configure(&self.data.settings);
+        self.apply_settings();
+    }
+
+    fn apply_settings(&mut self) {
+        self.errors = self.platform.apply(&self.data.settings);
+        self.status = if self.errors.is_empty() { "適用しました".into() } else { String::new() };
+        self.dirty = true;
+        self.refresh_tab();
+        self.refresh_shell();
+    }
+}

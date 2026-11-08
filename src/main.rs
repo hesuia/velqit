@@ -1,6 +1,4 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
-// TODO(slint-migration): remove once the tabs are ported and use the model/clipboard APIs again.
-#![allow(dead_code)]
 
 mod app;
 mod clipboard;
