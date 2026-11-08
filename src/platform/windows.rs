@@ -269,9 +269,14 @@ pub fn ensure_single_instance() -> bool {
     }
 }
 
+/// Call again after creating a window: winit may register raw input once more.
+pub fn reapply_raw_input_fix() {
+    unregister_raw_input();
+}
+
 /// winit registers the process for raw keyboard/mouse input, which stops our low-level
 /// keyboard hook from being called. winit/egui only use window messages, so drop the registration.
-fn unregister_raw_input() {
+pub fn unregister_raw_input() {
     use windows::Win32::UI::Input::{RAWINPUTDEVICE, RIDEV_REMOVE, RegisterRawInputDevices};
     let devices = [2u16, 6].map(|usage| RAWINPUTDEVICE {
         usUsagePage: 1, // generic desktop: 2 = mouse, 6 = keyboard

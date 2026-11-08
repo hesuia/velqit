@@ -6,6 +6,8 @@ velqit: clipboard history, snippets, notes and key remapping in one tray app (Ru
 
 ## Commands
 
+**Migration in progress (egui -> Slint, see docs/slint-migration/HANDOFF.md).** The old egui UI is parked in `old_egui/` (not compiled) until each tab is ported to `ui/*.slint` + `src/app.rs`. After cloning, run `scripts/apply-slint-patch.sh` once (builds `vendor/i-slint-core` with the IME patch; Cargo.toml needs it).
+
 Development happens in WSL; the Windows build is cross-compiled and run on the Windows host.
 
 - Check both targets (keep clippy at 0 warnings on both): `cargo clippy` and `cargo clippy --target x86_64-pc-windows-gnu`

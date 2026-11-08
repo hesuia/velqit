@@ -38,6 +38,8 @@ pub fn clipboard_source() -> Source {
     Source::default()
 }
 
+pub fn reapply_raw_input_fix() {}
+
 pub fn ensure_single_instance() -> bool {
     true
 }

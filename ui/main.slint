@@ -1,0 +1,23 @@
+export component MainWindow inherits Window {
+    title: "velqit";
+    default-font-family: "Yu Gothic UI";
+    preferred-width: 760px;
+    preferred-height: 520px;
+    min-width: 420px;
+    min-height: 300px;
+    in property <string> status;
+
+    VerticalLayout {
+        padding: 12px;
+        spacing: 8px;
+        Text {
+            text: "velqit (Slint 移行中)";
+            font-size: 16px;
+        }
+        Text {
+            text: root.status;
+            color: #888;
+            font-size: 12px;
+        }
+    }
+}
