@@ -38,7 +38,7 @@ export component SnippetsTab inherits HorizontalLayout {
         Button { text: "＋ 新規スニペット"; primary: true; clicked => { Snip.add(); } }
     }
     if Snip.has-snippets: NavScope {
-        horizontal-stretch: 4;
+        width: (root.width - 40px) * 0.38;
         in property <int> token: Shell.focus-token;
         changed token => { search.focus(); }
         init => { search.focus(); }
@@ -73,7 +73,9 @@ export component SnippetsTab inherits HorizontalLayout {
     }
     if Snip.has-snippets: VerticalLayout {
         spacing: 8px;
-        horizontal-stretch: 6;
+        horizontal-stretch: 1;
+        min-width: 0px;
+        preferred-width: 0px;
         if !Snip.has-detail: EmptyState {
             title: "スニペットが選ばれていません";
             body: "左の一覧から選ぶと、ここで中身を編集できます。";

@@ -41,7 +41,7 @@ export component NotesTab inherits HorizontalLayout {
     }
     if Notes.has-notes: VerticalLayout {
         spacing: 6px;
-        horizontal-stretch: 4;
+        width: (root.width - 40px) * 0.38;
         LineEdit {
             placeholder-text: "タイトル・本文で検索…";
             text <=> Notes.search;
@@ -68,7 +68,9 @@ export component NotesTab inherits HorizontalLayout {
     }
     if Notes.has-notes: VerticalLayout {
         spacing: 8px;
-        horizontal-stretch: 6;
+        horizontal-stretch: 1;
+        min-width: 0px;
+        preferred-width: 0px;
         if !Notes.has-detail: EmptyState {
             title: "メモが選ばれていません";
             body: "左の一覧から選ぶか、「＋ 新規」で書き始めてください。";

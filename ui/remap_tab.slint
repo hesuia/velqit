@@ -52,47 +52,47 @@ export component RemapTab inherits VerticalLayout {
                 HorizontalLayout {
                     spacing: 8px;
                     Dim { text: "有効"; width: 40px; }
-                    Dim { text: "押すキー"; width: 200px; }
+                    Dim { text: "押すキー"; width: 250px; }
                     Dim { text: ""; width: 20px; }
-                    Dim { text: "送られるキー"; width: 200px; }
-                    Dim { text: "状態"; }
+                    Dim { text: "送られるキー"; width: 250px; }
+                    Dim { text: "状態"; width: 160px; }
                 }
                 for r[i] in Remap.rows: HorizontalLayout {
                     spacing: 8px;
                     CheckBox { width: 40px; checked: r.enabled; toggled => { Remap.enabled-toggled(i, self.checked); } }
                     if r.capturing == 1: HorizontalLayout {
-                        width: 200px;
+                        width: 250px;
                         spacing: 4px;
                         Text { text: "キーを押してください…"; font-weight: 700; vertical-alignment: center; horizontal-stretch: 1; }
-                        Button { text: "中止"; clicked => { Remap.cancel-capture(); } }
+                        Button { text: "中止"; width: 64px; clicked => { Remap.cancel-capture(); } }
                     }
                     if r.capturing != 1: HorizontalLayout {
-                        width: 200px;
+                        width: 250px;
                         spacing: 4px;
-                        LineEdit { text: r.from; placeholder-text: "Henkan+H"; edited(t) => { Remap.from-edited(i, t); } }
-                        Button { text: "記録"; clicked => { Remap.capture(i, false); } }
+                        LineEdit { min-width: 0px; text: r.from; placeholder-text: "Henkan+H"; edited(t) => { Remap.from-edited(i, t); } }
+                        Button { text: "記録"; width: 64px; clicked => { Remap.capture(i, false); } }
                     }
                     Text { text: "→"; width: 20px; vertical-alignment: center; horizontal-alignment: center; }
                     if r.capturing == 2: HorizontalLayout {
-                        width: 200px;
+                        width: 250px;
                         spacing: 4px;
                         Text { text: "キーを押してください…"; font-weight: 700; vertical-alignment: center; horizontal-stretch: 1; }
-                        Button { text: "中止"; clicked => { Remap.cancel-capture(); } }
+                        Button { text: "中止"; width: 64px; clicked => { Remap.cancel-capture(); } }
                     }
                     if r.capturing != 2: HorizontalLayout {
-                        width: 200px;
+                        width: 250px;
                         spacing: 4px;
-                        LineEdit { text: r.to; placeholder-text: "Left / Ctrl+Left"; edited(t) => { Remap.to-edited(i, t); } }
-                        Button { text: "記録"; clicked => { Remap.capture(i, true); } }
+                        LineEdit { min-width: 0px; text: r.to; placeholder-text: "Left / Ctrl+Left"; edited(t) => { Remap.to-edited(i, t); } }
+                        Button { text: "記録"; width: 64px; clicked => { Remap.capture(i, true); } }
                     }
                     Text {
                         text: r.status;
                         color: r.status-kind == 1 ? #e06c68 : (r.status-kind == 0 ? #50b464 : Palette.foreground.with-alpha(0.6));
                         vertical-alignment: center;
                         overflow: elide;
-                        horizontal-stretch: 1;
+                        width: 160px;
                     }
-                    Button { text: "×"; clicked => { Remap.remove(i); } }
+                    Button { text: "×"; width: 40px; clicked => { Remap.remove(i); } }
                 }
             }
             HorizontalLayout {

@@ -121,16 +121,25 @@ component Detail inherits VerticalLayout {
 component Filters inherits HorizontalLayout {
     spacing: 6px;
     ComboBox {
+        min-width: 0px;
+        preferred-width: 0px;
+        horizontal-stretch: 1;
         model: Clip.kind-options;
         current-index: Clip.kind-index;
         selected => { Clip.filter-changed(0, self.current-index); }
     }
     ComboBox {
+        min-width: 0px;
+        preferred-width: 0px;
+        horizontal-stretch: 1;
         model: Clip.app-options;
         current-index: Clip.app-index;
         selected => { Clip.filter-changed(1, self.current-index); }
     }
     ComboBox {
+        min-width: 0px;
+        preferred-width: 0px;
+        horizontal-stretch: 1;
         model: Clip.period-options;
         current-index: Clip.period-index;
         selected => { Clip.filter-changed(2, self.current-index); }
@@ -191,7 +200,7 @@ export component ClipboardTab inherits Rectangle {
     HorizontalLayout {
         spacing: 12px;
         padding: 8px;
-        pane := ListPane { horizontal-stretch: Clip.show-detail ? 11 : 1; }
-        if Clip.show-detail: Detail { horizontal-stretch: 9; }
+        pane := ListPane { width: Clip.show-detail ? (root.width - 40px) * 0.55 : root.width - 16px; }
+        if Clip.show-detail: Detail { horizontal-stretch: 1; min-width: 0px; preferred-width: 0px; }
     }
 }
