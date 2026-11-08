@@ -1,5 +1,5 @@
-import { Button, LineEdit, CheckBox, ScrollView, Palette } from "std-widgets.slint";
-import { Dim, Title, EmptyState, ApplyBar } from "common.slint";
+import { LineEdit, CheckBox, ScrollView, Palette } from "std-widgets.slint";
+import { Btn, Dim, Title, EmptyState, ApplyBar } from "common.slint";
 
 export struct RemapRow {
     enabled: bool,
@@ -64,26 +64,26 @@ export component RemapTab inherits VerticalLayout {
                         width: 250px;
                         spacing: 4px;
                         Text { text: "キーを押してください…"; font-weight: 700; vertical-alignment: center; horizontal-stretch: 1; }
-                        Button { text: "中止"; width: 64px; clicked => { Remap.cancel-capture(); } }
+                        Btn { text: "中止"; width: 64px; clicked => { Remap.cancel-capture(); } }
                     }
                     if r.capturing != 1: HorizontalLayout {
                         width: 250px;
                         spacing: 4px;
                         LineEdit { min-width: 0px; text: r.from; placeholder-text: "Henkan+H"; edited(t) => { Remap.from-edited(i, t); } }
-                        Button { text: "記録"; width: 64px; clicked => { Remap.capture(i, false); } }
+                        Btn { text: "記録"; width: 64px; clicked => { Remap.capture(i, false); } }
                     }
                     Text { text: "→"; width: 20px; vertical-alignment: center; horizontal-alignment: center; }
                     if r.capturing == 2: HorizontalLayout {
                         width: 250px;
                         spacing: 4px;
                         Text { text: "キーを押してください…"; font-weight: 700; vertical-alignment: center; horizontal-stretch: 1; }
-                        Button { text: "中止"; width: 64px; clicked => { Remap.cancel-capture(); } }
+                        Btn { text: "中止"; width: 64px; clicked => { Remap.cancel-capture(); } }
                     }
                     if r.capturing != 2: HorizontalLayout {
                         width: 250px;
                         spacing: 4px;
                         LineEdit { min-width: 0px; text: r.to; placeholder-text: "Left / Ctrl+Left"; edited(t) => { Remap.to-edited(i, t); } }
-                        Button { text: "記録"; width: 64px; clicked => { Remap.capture(i, true); } }
+                        Btn { text: "記録"; width: 64px; clicked => { Remap.capture(i, true); } }
                     }
                     Text {
                         text: r.status;
@@ -92,25 +92,25 @@ export component RemapTab inherits VerticalLayout {
                         overflow: elide;
                         width: 160px;
                     }
-                    Button { text: "×"; width: 40px; clicked => { Remap.remove(i); } }
+                    Btn { text: "×"; width: 40px; clicked => { Remap.remove(i); } }
                 }
             }
             HorizontalLayout {
                 alignment: start;
-                Button { text: "＋ ルールを追加"; clicked => { Remap.add(); } }
+                Btn { text: "＋ ルールを追加"; clicked => { Remap.add(); } }
             }
             Rectangle { height: 4px; }
-            Button { text: Remap.examples-open ? "▼ 例から追加" : "▶ 例から追加"; clicked => { Remap.examples-open = !Remap.examples-open; } }
+            Btn { text: Remap.examples-open ? "▼ 例から追加" : "▶ 例から追加"; clicked => { Remap.examples-open = !Remap.examples-open; } }
             if Remap.examples-open: VerticalLayout {
                 spacing: 4px;
                 for e[i] in Remap.examples: HorizontalLayout {
                     spacing: 12px;
-                    Button { text: "追加"; enabled: !e.exists; clicked => { Remap.add-example(i); } }
+                    Btn { text: "追加"; enabled: !e.exists; clicked => { Remap.add-example(i); } }
                     Text { text: e.from + " → " + e.to; font-family: "Consolas"; vertical-alignment: center; width: 220px; }
                     Dim { text: e.what; vertical-alignment: center; }
                 }
             }
-            Button { text: Remap.keys-open ? "▼ 使えるキー名" : "▶ 使えるキー名"; clicked => { Remap.keys-open = !Remap.keys-open; } }
+            Btn { text: Remap.keys-open ? "▼ 使えるキー名" : "▶ 使えるキー名"; clicked => { Remap.keys-open = !Remap.keys-open; } }
             if Remap.keys-open: VerticalLayout {
                 Dim { text: "修飾キー: Ctrl Alt Shift Win ／ 無効化: Disabled ／ 一覧にないキーは 0x1D のようにコードで指定"; }
                 Text { text: Remap.key-names; font-family: "Consolas"; font-size: 12px; wrap: word-wrap; }

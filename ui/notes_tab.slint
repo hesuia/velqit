@@ -1,5 +1,5 @@
-import { Button, LineEdit, ComboBox, TextEdit, Palette } from "std-widgets.slint";
-import { Shell, ListItem, Dim, Title, ConfirmButton, Chip, EmptyState, ItemList } from "common.slint";
+import { LineEdit, ComboBox, TextEdit, Palette } from "std-widgets.slint";
+import { Btn, Shell, ListItem, NavScope, Dim, Title, ConfirmButton, Chip, EmptyState, ItemList } from "common.slint";
 
 export global Notes {
     in property <[ListItem]> rows;
@@ -19,6 +19,8 @@ export global Notes {
     in property <int> select-key;
     in property <int> body-focus-token;
 
+    callback nav(int);
+    callback enter();
     callback row-clicked(int);
     callback search-edited();
     callback period-changed(int);
@@ -37,19 +39,25 @@ export component NotesTab inherits HorizontalLayout {
     if !Notes.has-notes: EmptyState {
         title: "メモはまだありません";
         body: Notes.empty-body;
-        Button { text: "＋ 新規メモ"; primary: true; clicked => { Notes.add(); } }
+        Btn { text: "＋ 新規メモ"; primary: true; clicked => { Notes.add(); } }
     }
-    if Notes.has-notes: VerticalLayout {
-        spacing: 6px;
+    if Notes.has-notes: NavScope {
         width: (root.width - 40px) * 0.38;
-        LineEdit {
+        in property <int> token: Shell.focus-token;
+        changed token => { search.focus(); }
+        init => { search.focus(); }
+        nav(d) => { Notes.nav(d); }
+        enter => { Notes.enter(); }
+        VerticalLayout {
+        spacing: 6px;
+        search := LineEdit {
             placeholder-text: "タイトル・本文で検索…";
             text <=> Notes.search;
             edited => { Notes.search-edited(); }
         }
         HorizontalLayout {
             spacing: 6px;
-            Button { text: "＋ 新規"; clicked => { Notes.add(); } }
+            Btn { text: "＋ 新規"; clicked => { Notes.add(); } }
             ComboBox {
                 model: Notes.period-options;
                 current-index: Notes.period-index;
@@ -64,6 +72,7 @@ export component NotesTab inherits HorizontalLayout {
             selected: Notes.selected;
             vertical-stretch: 1;
             clicked(i) => { Notes.row-clicked(i); }
+        }
         }
     }
     if Notes.has-notes: VerticalLayout {
@@ -85,9 +94,9 @@ export component NotesTab inherits HorizontalLayout {
             }
             HorizontalLayout {
                 spacing: 6px;
-                Button { text: "別ウィンドウで開く"; primary: true; clicked => { Notes.open-window(); } }
+                Btn { text: "別ウィンドウで開く"; primary: true; clicked => { Notes.open-window(); } }
                 Chip { text: Notes.pinned ? "★ ピン留め中" : "☆ ピン留め"; checked: Notes.pinned; clicked => { Notes.toggle-pin(); } }
-                Button { text: "本文をコピー"; clicked => { Notes.copy-body(); } }
+                Btn { text: "本文をコピー"; clicked => { Notes.copy-body(); } }
                 Rectangle { horizontal-stretch: 1; }
                 ConfirmButton { text: "削除"; key: Notes.select-key; confirmed => { Notes.delete-note(); } }
             }

@@ -1,5 +1,5 @@
-import { Button, LineEdit, CheckBox, SpinBox, ScrollView, Palette } from "std-widgets.slint";
-import { Dim, Section, ConfirmButton } from "common.slint";
+import { LineEdit, CheckBox, SpinBox, ScrollView, Palette } from "std-widgets.slint";
+import { Btn, Dim, Section, ConfirmButton } from "common.slint";
 
 export struct BackupRow { when: string, file: string }
 
@@ -21,55 +21,63 @@ export global DataTab {
 }
 
 export component DataTabView inherits ScrollView {
-    VerticalLayout {
+    HorizontalLayout {
         padding: 8px;
         spacing: 10px;
-        alignment: start;
-        Section {
-            title: "バックアップ";
-            desc: "履歴・スニペット・メモ・設定をまるごと保存します。復元すると今のデータと置き換わります。";
-            HorizontalLayout {
-                spacing: 8px;
-                CheckBox { text: "1日1回、自動で取る"; checked <=> DataTab.auto-backup; toggled => { DataTab.settings-changed(); } }
-                Text { text: "・ 残す数"; vertical-alignment: center; }
-                SpinBox { width: 150px; minimum: 1; maximum: 100; value <=> DataTab.backup-keep; edited => { DataTab.settings-changed(); } }
-                Text { text: "個"; vertical-alignment: center; }
-                Rectangle { horizontal-stretch: 1; }
+        VerticalLayout {
+            spacing: 10px;
+            alignment: start;
+            horizontal-stretch: 1;
+            min-width: 0px;
+            preferred-width: 0px;
+            Section {
+                title: "バックアップ";
+                desc: "履歴・スニペット・メモ・設定をまるごと保存します。復元すると今のデータと置き換わります。";
+                HorizontalLayout {
+                    spacing: 8px;
+                    CheckBox { text: "1日1回、自動で取る"; checked <=> DataTab.auto-backup; toggled => { DataTab.settings-changed(); } }
+                    Text { text: "残す数"; vertical-alignment: center; }
+                    SpinBox { width: 130px; minimum: 1; maximum: 100; value <=> DataTab.backup-keep; edited => { DataTab.settings-changed(); } }
+                    Text { text: "個"; vertical-alignment: center; }
+                    Rectangle { horizontal-stretch: 1; }
+                }
+                HorizontalLayout { alignment: start; Btn { text: "今すぐバックアップ"; clicked => { DataTab.backup-now(); } } }
+                if DataTab.backups.length == 0: Dim { text: "まだバックアップはありません。"; }
+                for b[i] in DataTab.backups: HorizontalLayout {
+                    spacing: 12px;
+                    Text { text: b.when; vertical-alignment: center; overflow: elide; horizontal-stretch: 1; min-width: 0px; preferred-width: 0px; }
+                    Btn { text: "復元"; clicked => { DataTab.restore(i); } }
+                }
+                Dim { text: "保存先: " + DataTab.backups-dir; }
             }
-            HorizontalLayout { alignment: start; Button { text: "今すぐバックアップ"; clicked => { DataTab.backup-now(); } } }
-            if DataTab.backups.length == 0: Dim { text: "まだバックアップはありません。"; }
-            for b[i] in DataTab.backups: HorizontalLayout {
-                spacing: 12px;
-                Text { text: b.when; vertical-alignment: center; width: 220px; }
-                Text { text: b.file; font-family: "Consolas"; font-size: 12px; vertical-alignment: center; horizontal-stretch: 1; overflow: elide; }
-                Button { text: "復元"; clicked => { DataTab.restore(i); } }
-            }
-            Dim { text: "保存先: " + DataTab.backups-dir; }
         }
-        Section {
-            title: "書き出し";
-            desc: "ほかの PC への移行や、中身を読むためのファイルを作ります。";
-            HorizontalLayout {
-                spacing: 8px;
-                Text { text: "出力先"; vertical-alignment: center; }
-                LineEdit { text <=> DataTab.export-path; }
+        VerticalLayout {
+            spacing: 10px;
+            alignment: start;
+            horizontal-stretch: 1;
+            min-width: 0px;
+            preferred-width: 0px;
+            Section {
+                title: "書き出し";
+                desc: "ほかの PC への移行や、中身を読むためのファイルを作ります。";
+                HorizontalLayout {
+                    spacing: 8px;
+                    Text { text: "出力先"; vertical-alignment: center; }
+                    LineEdit { text <=> DataTab.export-path; }
+                }
+                HorizontalLayout { spacing: 8px; alignment: start; Btn { text: "JSON で書き出す"; clicked => { DataTab.export-json(); } } Btn { text: "Markdown で書き出す"; clicked => { DataTab.export-markdown(); } } }
+                Dim { text: "JSON は全データで、velqit に読み込み直せます。Markdown はスニペット・メモ・ピン留めを読みやすい形にします。"; }
             }
-            HorizontalLayout { spacing: 12px; Button { text: "JSON で書き出す"; clicked => { DataTab.export-json(); } } Dim { text: "全データ。velqit に読み込み直せます"; vertical-alignment: center; } }
-            HorizontalLayout { spacing: 12px; Button { text: "Markdown で書き出す"; clicked => { DataTab.export-markdown(); } } Dim { text: "スニペット・メモ・ピン留めを読みやすい形で"; vertical-alignment: center; } }
-        }
-        Section {
-            title: "読み込み";
-            desc: "JSON で書き出したファイルを取り込みます。";
-            HorizontalLayout {
-                spacing: 8px;
-                Text { text: "ファイル"; vertical-alignment: center; }
-                LineEdit { text <=> DataTab.import-path; }
-            }
-            HorizontalLayout { spacing: 12px; Button { text: "追加で読み込む"; clicked => { DataTab.import-merge(); } } Dim { text: "今のデータに重複を除いて足す。設定は変えない"; vertical-alignment: center; } }
-            HorizontalLayout {
-                spacing: 12px;
-                ConfirmButton { text: "置き換える…"; confirm-text: "本当に置き換える"; key: DataTab.replace-key; confirmed => { DataTab.import-replace(); } }
-                Dim { text: "設定も含めて今のデータを捨てて入れ替える（直前に自動でバックアップ）"; vertical-alignment: center; }
+            Section {
+                title: "読み込み";
+                desc: "JSON で書き出したファイルを取り込みます。";
+                HorizontalLayout {
+                    spacing: 8px;
+                    Text { text: "ファイル"; vertical-alignment: center; }
+                    LineEdit { text <=> DataTab.import-path; }
+                }
+                HorizontalLayout { spacing: 8px; alignment: start; Btn { text: "追加で読み込む"; clicked => { DataTab.import-merge(); } } ConfirmButton { text: "置き換える…"; confirm-text: "本当に置き換える"; key: DataTab.replace-key; confirmed => { DataTab.import-replace(); } } }
+                Dim { text: "「追加」は重複を除いて今のデータに足し、設定は変えません。「置き換え」は設定も含めて入れ替えます（直前に自動でバックアップ）。"; }
             }
         }
     }

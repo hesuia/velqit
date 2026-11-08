@@ -1,5 +1,5 @@
-import { Button, LineEdit, CheckBox, SpinBox, ScrollView, Palette } from "std-widgets.slint";
-import { Dim, Section, DangerButton, ApplyBar } from "common.slint";
+import { LineEdit, CheckBox, SpinBox, ScrollView, Palette } from "std-widgets.slint";
+import { Btn, Dim, Section, DangerButton, ApplyBar } from "common.slint";
 
 export global SettingsTab {
     in-out property <string> hk-clipboard;
@@ -34,87 +34,100 @@ component HotkeyRow inherits HorizontalLayout {
     in-out property <string> value;
     callback edited();
     spacing: 12px;
-    Text { text: root.label; width: 130px; vertical-alignment: center; }
-    LineEdit { text <=> root.value; placeholder-text: "Ctrl+Alt+V"; width: 170px; edited => { root.edited(); } }
-    Dim { text: root.what; vertical-alignment: center; }
+    Text { text: root.label; width: 110px; vertical-alignment: center; overflow: elide; }
+    LineEdit { text <=> root.value; placeholder-text: "Ctrl+Alt+V"; min-width: 0px; edited => { root.edited(); } }
 }
 
 export component SettingsTabView inherits ScrollView {
-    VerticalLayout {
+    HorizontalLayout {
         padding: 8px;
         spacing: 10px;
-        alignment: start;
-        Section {
-            title: "ホットキー";
-            desc: "どのアプリを使っていても、このキーで velqit を呼び出せます。空欄にすると無効。";
-            HotkeyRow { label: "クリップボード履歴"; what: "履歴を開く"; value <=> SettingsTab.hk-clipboard; edited => { SettingsTab.hk-edited(); } }
-            HotkeyRow { label: "スニペット"; what: "スニペットを開く"; value <=> SettingsTab.hk-snippets; edited => { SettingsTab.hk-edited(); } }
-            HotkeyRow { label: "新規メモ"; what: "新しいメモを作って開く"; value <=> SettingsTab.hk-new-note; edited => { SettingsTab.hk-edited(); } }
-            ApplyBar { changed: SettingsTab.hk-changed; apply => { SettingsTab.hk-apply(); } revert => { SettingsTab.hk-revert(); } }
-        }
-        Section {
-            title: "履歴";
-            desc: "コピーした内容の記録のしかたと、選んだときの動作。";
-            CheckBox { text: "選んだら直前のウィンドウに貼り付ける（オフならコピーするだけ）"; checked <=> SettingsTab.paste-after-select; toggled => { SettingsTab.changed(); } }
-            CheckBox { text: "エクスプローラーでのファイルのコピーも記録する"; checked <=> SettingsTab.record-files; toggled => { SettingsTab.changed(); } }
-            HorizontalLayout {
-                spacing: 8px;
-                Text { text: "最大件数"; vertical-alignment: center; }
-                SpinBox { width: 150px; minimum: 10; maximum: 10000; value <=> SettingsTab.history-limit; edited => { SettingsTab.changed(); } }
-                Dim { text: "件　超えた分は古い順に削除（ピン留めは残る）"; vertical-alignment: center; }
+        alignment: stretch;
+        VerticalLayout {
+            spacing: 10px;
+            alignment: start;
+            horizontal-stretch: 1;
+            min-width: 0px;
+            preferred-width: 0px;
+            Section {
+                title: "ホットキー";
+                desc: "どのアプリを使っていても、このキーで velqit を呼び出せます。空欄にすると無効。";
+                HotkeyRow { label: "クリップボード履歴"; value <=> SettingsTab.hk-clipboard; edited => { SettingsTab.hk-edited(); } }
+                HotkeyRow { label: "スニペット"; value <=> SettingsTab.hk-snippets; edited => { SettingsTab.hk-edited(); } }
+                HotkeyRow { label: "新規メモ"; value <=> SettingsTab.hk-new-note; edited => { SettingsTab.hk-edited(); } }
+                ApplyBar { changed: SettingsTab.hk-changed; apply => { SettingsTab.hk-apply(); } revert => { SettingsTab.hk-revert(); } }
+            }
+            Section {
+                title: "起動";
+                CheckBox {
+                    text: "ログイン時に起動してトレイに常駐する";
+                    enabled: SettingsTab.autostart-supported;
+                    checked <=> SettingsTab.autostart;
+                    toggled => { SettingsTab.autostart-toggled(); }
+                }
+                HorizontalLayout {
+                    spacing: 8px;
+                    Dim { text: "データの保存先"; vertical-alignment: center; }
+                    Text { text: SettingsTab.data-dir; font-family: "Consolas"; font-size: 12px; vertical-alignment: center; horizontal-stretch: 1; overflow: elide; }
+                }
+                HorizontalLayout {
+                    spacing: 12px;
+                    DangerButton { text: "velqit を終了"; clicked => { SettingsTab.quit(); } }
+                    Dim { text: "ウィンドウを閉じてもトレイに残ります。完全に止めるときはこちら。"; vertical-alignment: center; }
+                }
             }
         }
-        Section {
-            title: "メモ";
-            HorizontalLayout {
-                spacing: 8px;
-                Text { text: "ピン留めしていないメモを"; vertical-alignment: center; }
-                SpinBox { width: 150px; minimum: 0; maximum: 3650; value <=> SettingsTab.note-expire-days; edited => { SettingsTab.changed(); } }
-                Text { text: "日で自動削除"; vertical-alignment: center; }
-                Dim { text: "（0 で削除しない）"; vertical-alignment: center; }
+        VerticalLayout {
+            spacing: 10px;
+            alignment: start;
+            horizontal-stretch: 1;
+            min-width: 0px;
+            preferred-width: 0px;
+            Section {
+                title: "履歴";
+                desc: "コピーした内容の記録のしかたと、選んだときの動作。";
+                CheckBox { text: "選んだら直前のウィンドウに貼り付ける（オフならコピーするだけ）"; checked <=> SettingsTab.paste-after-select; toggled => { SettingsTab.changed(); } }
+                CheckBox { text: "エクスプローラーでのファイルのコピーも記録する"; checked <=> SettingsTab.record-files; toggled => { SettingsTab.changed(); } }
+                HorizontalLayout {
+                    spacing: 8px;
+                    Text { text: "最大件数"; vertical-alignment: center; }
+                    SpinBox { width: 150px; minimum: 10; maximum: 10000; value <=> SettingsTab.history-limit; edited => { SettingsTab.changed(); } }
+                    Dim { text: "件　超えた分は古い順に削除（ピン留めは残る）"; vertical-alignment: center; }
+                }
             }
-        }
-        Section {
-            title: "記録しないアプリ";
-            desc: "パスワード管理ソフトなど、ここに挙げたアプリでコピーした内容は履歴に残しません。";
-            if SettingsTab.excluded.length == 0: Dim { text: "（なし）"; }
-            for app[i] in SettingsTab.excluded: HorizontalLayout {
-                spacing: 8px;
-                Text { text: app; font-family: "Consolas"; vertical-alignment: center; }
-                Button { text: "×"; clicked => { SettingsTab.exclude-remove(i); } }
-                Rectangle { horizontal-stretch: 1; }
+            Section {
+                title: "メモ";
+                HorizontalLayout {
+                    spacing: 8px;
+                    Text { text: "ピン留めしていないメモを"; vertical-alignment: center; }
+                    SpinBox { width: 150px; minimum: 0; maximum: 3650; value <=> SettingsTab.note-expire-days; edited => { SettingsTab.changed(); } }
+                    Text { text: "日で自動削除"; vertical-alignment: center; }
+                    Dim { text: "（0 で削除しない）"; vertical-alignment: center; }
+                }
             }
-            HorizontalLayout {
-                spacing: 8px;
-                LineEdit { text <=> SettingsTab.excl-input; placeholder-text: "keepass.exe"; width: 220px; accepted => { SettingsTab.exclude-add(); } }
-                Button { text: "追加"; clicked => { SettingsTab.exclude-add(); } }
-                Rectangle { horizontal-stretch: 1; }
-            }
-            if SettingsTab.last-source != "": HorizontalLayout {
-                spacing: 8px;
-                Dim { text: "直近のコピー元:"; vertical-alignment: center; }
-                Text { text: SettingsTab.last-source; font-family: "Consolas"; vertical-alignment: center; }
-                if SettingsTab.last-excludable: Button { text: "これを除外"; clicked => { SettingsTab.exclude-last(); } }
-                Rectangle { horizontal-stretch: 1; }
-            }
-        }
-        Section {
-            title: "起動";
-            CheckBox {
-                text: "ログイン時に起動してトレイに常駐する";
-                enabled: SettingsTab.autostart-supported;
-                checked <=> SettingsTab.autostart;
-                toggled => { SettingsTab.autostart-toggled(); }
-            }
-            HorizontalLayout {
-                spacing: 8px;
-                Dim { text: "データの保存先"; vertical-alignment: center; }
-                Text { text: SettingsTab.data-dir; font-family: "Consolas"; font-size: 12px; vertical-alignment: center; horizontal-stretch: 1; overflow: elide; }
-            }
-            HorizontalLayout {
-                spacing: 12px;
-                DangerButton { text: "velqit を終了"; clicked => { SettingsTab.quit(); } }
-                Dim { text: "ウィンドウを閉じてもトレイに残ります。完全に止めるときはこちら。"; vertical-alignment: center; }
+            Section {
+                title: "記録しないアプリ";
+                desc: "パスワード管理ソフトなど、ここに挙げたアプリでコピーした内容は履歴に残しません。";
+                if SettingsTab.excluded.length == 0: Dim { text: "（なし）"; }
+                for app[i] in SettingsTab.excluded: HorizontalLayout {
+                    spacing: 8px;
+                    Text { text: app; font-family: "Consolas"; vertical-alignment: center; }
+                    Btn { text: "×"; clicked => { SettingsTab.exclude-remove(i); } }
+                    Rectangle { horizontal-stretch: 1; }
+                }
+                HorizontalLayout {
+                    spacing: 8px;
+                    LineEdit { text <=> SettingsTab.excl-input; placeholder-text: "keepass.exe"; width: 220px; accepted => { SettingsTab.exclude-add(); } }
+                    Btn { text: "追加"; clicked => { SettingsTab.exclude-add(); } }
+                    Rectangle { horizontal-stretch: 1; }
+                }
+                if SettingsTab.last-source != "": HorizontalLayout {
+                    spacing: 8px;
+                    Dim { text: "直近のコピー元:"; vertical-alignment: center; }
+                    Text { text: SettingsTab.last-source; font-family: "Consolas"; vertical-alignment: center; }
+                    if SettingsTab.last-excludable: Btn { text: "これを除外"; clicked => { SettingsTab.exclude-last(); } }
+                    Rectangle { horizontal-stretch: 1; }
+                }
             }
         }
     }

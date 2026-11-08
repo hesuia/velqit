@@ -8,6 +8,19 @@ use slint::ComponentHandle;
 pub fn setup(w: &MainWindow) {
     let c = w.global::<Notes>();
     c.set_period_options(strings(Period::ALL.map(Period::label)));
+    c.on_nav(|d| {
+        with_state(|s| {
+            let ids: Vec<u64> = s.note_rows.iter().flatten().copied().collect();
+            let Some(pos) = s.note_sel.and_then(|id| ids.iter().position(|&i| i == id)) else { return };
+            let pos = if d < 0 { pos.saturating_sub(1) } else { (pos + 1).min(ids.len() - 1) };
+            s.note_sel = Some(ids[pos]);
+            s.confirm_key += 1;
+            s.notes_refresh(true);
+        });
+    });
+    c.on_enter(|| {
+        with_state(State::focus_note_body);
+    });
     c.on_row_clicked(|row| {
         with_state(|s| {
             if let Some(id) = s.note_rows.get(row as usize).copied().flatten() {

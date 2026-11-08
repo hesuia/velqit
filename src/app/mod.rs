@@ -376,6 +376,7 @@ impl State {
                 vec![hint("↑↓", "選択"), hint("Enter", choose), hint("ダブルクリック", choose), hint("右クリック", "ピン留め・削除"), hint("Esc", "閉じる")]
             }
             Tab::Snippets => vec![hint("↑↓", "選択"), hint("Enter", choose), hint("ダブルクリック", choose), hint("Esc", "閉じる")],
+            Tab::Notes => vec![hint("↑↓", "選択"), hint("Enter", "本文を編集")],
             _ => Vec::new(),
         };
         if let Some(key) = self.hotkey_for(self.tab) {

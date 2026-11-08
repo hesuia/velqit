@@ -14,6 +14,11 @@ export struct ListItem {
 
 export struct KV { k: string, v: string }
 
+// Standard button, but compact: the style's own height leaves too much empty space.
+export component Btn inherits Button {
+    height: 28px;
+}
+
 export component Dim inherits Text {
     color: Palette.foreground.with-alpha(0.6);
     font-size: 12px;
@@ -28,7 +33,7 @@ export component Title inherits Text {
 export component DangerButton inherits Rectangle {
     in property <string> text;
     callback clicked;
-    height: 32px;
+    height: 28px;
     min-width: label.preferred-width + 24px;
     background: ta.has-hover ? #d9534f33 : transparent;
     border-radius: 4px;
@@ -50,7 +55,7 @@ export component ConfirmButton inherits HorizontalLayout {
     changed key => { root.armed = false; }
     if !root.armed: DangerButton { text: root.text; clicked => { root.armed = true; } }
     if root.armed: DangerButton { text: root.confirm-text; clicked => { root.armed = false; root.confirmed(); } }
-    if root.armed: Button { text: "やめる"; clicked => { root.armed = false; } }
+    if root.armed: Btn { text: "やめる"; clicked => { root.armed = false; } }
 }
 
 // A selectable chip: pin toggles, mode switches.
@@ -58,7 +63,7 @@ export component Chip inherits Rectangle {
     in property <string> text;
     in property <bool> checked;
     callback clicked;
-    height: 32px;
+    height: 28px;
     min-width: label.preferred-width + 20px;
     border-radius: 4px;
     border-width: 1px;
@@ -111,8 +116,8 @@ export component ApplyBar inherits HorizontalLayout {
     callback revert;
     spacing: 8px;
     alignment: start;
-    Button { text: "適用"; primary: true; enabled: root.changed; clicked => { root.apply(); } }
-    Button { text: "元に戻す"; enabled: root.changed; clicked => { root.revert(); } }
+    Btn { text: "適用"; primary: true; enabled: root.changed; clicked => { root.apply(); } }
+    Btn { text: "元に戻す"; enabled: root.changed; clicked => { root.revert(); } }
     Text {
         text: root.changed ? "未適用の変更があります" : "適用済み";
         color: root.changed ? #e0a030 : Palette.foreground.with-alpha(0.6);
@@ -158,7 +163,7 @@ export component ItemList inherits Rectangle {
     callback menu-choose(int);
     callback menu-pin(int);
     callback menu-delete(int);
-    out property <length> row-height: 32px;
+    out property <length> row-height: 28px;
 
     lv := ListView {
         width: root.width;
@@ -167,7 +172,7 @@ export component ItemList inherits Rectangle {
             height: root.row-height;
             if it.header: Text {
                 x: 8px;
-                y: 10px;
+                y: 8px;
                 text: it.text;
                 font-size: 11px;
                 font-weight: 700;

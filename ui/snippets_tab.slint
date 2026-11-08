@@ -1,5 +1,5 @@
-import { Button, LineEdit, ComboBox, TextEdit, Palette } from "std-widgets.slint";
-import { Shell, ListItem, NavScope, Dim, Title, ConfirmButton, EmptyState, ItemList } from "common.slint";
+import { LineEdit, ComboBox, TextEdit, Palette } from "std-widgets.slint";
+import { Btn, Shell, ListItem, NavScope, Dim, Title, ConfirmButton, EmptyState, ItemList } from "common.slint";
 
 export global Snip {
     in property <[ListItem]> rows;
@@ -35,7 +35,7 @@ export component SnippetsTab inherits HorizontalLayout {
     if !Snip.has-snippets: EmptyState {
         title: "スニペットはまだありません";
         body: Snip.empty-body;
-        Button { text: "＋ 新規スニペット"; primary: true; clicked => { Snip.add(); } }
+        Btn { text: "＋ 新規スニペット"; primary: true; clicked => { Snip.add(); } }
     }
     if Snip.has-snippets: NavScope {
         width: (root.width - 40px) * 0.38;
@@ -53,7 +53,7 @@ export component SnippetsTab inherits HorizontalLayout {
         }
         HorizontalLayout {
             spacing: 6px;
-            Button { text: "＋ 新規"; clicked => { Snip.add(); } }
+            Btn { text: "＋ 新規"; clicked => { Snip.add(); } }
             ComboBox {
                 model: Snip.sort-options;
                 current-index: Snip.sort-index;
@@ -89,7 +89,7 @@ export component SnippetsTab inherits HorizontalLayout {
             }
             HorizontalLayout {
                 spacing: 6px;
-                Button { text: Snip.choose-label; primary: true; clicked => { Snip.choose(); } }
+                Btn { text: Snip.choose-label; primary: true; clicked => { Snip.choose(); } }
                 Rectangle { horizontal-stretch: 1; }
                 ConfirmButton { text: "削除"; key: Snip.select-key; confirmed => { Snip.delete-snippet(); } }
             }
