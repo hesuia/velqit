@@ -12,6 +12,7 @@ mod note_window;
 mod notes_tab;
 mod remap_tab;
 mod settings_tab;
+mod snippet_vars;
 mod snippets_tab;
 mod text;
 
@@ -59,6 +60,8 @@ pub struct State {
     last_expire: Instant,
     errors: Vec<String>,
     status: String,
+    remap_paused: bool,
+    clip_paused: bool,
     tab: Tab,
     /// What velqit itself last put on the clipboard, so the watcher's echo is not counted again.
     self_set: Option<(ClipKind, String)>,
@@ -135,6 +138,8 @@ fn start(data: Data, start_hidden: bool, tab: i32) {
         last_expire: Instant::now(),
         errors,
         status: String::new(),
+        remap_paused: false,
+        clip_paused: false,
         tab: Tab::Clipboard,
         self_set: None,
         clip_filter: ClipFilter::default(),
@@ -211,6 +216,12 @@ fn pump() {
                     s.show(tab);
                 });
             }
+            Event::TrayToggleRemap => {
+                with_state(|s| s.set_remap_paused(!s.remap_paused));
+            }
+            Event::TrayToggleClip => {
+                with_state(|s| s.set_clip_paused(!s.clip_paused));
+            }
             Event::TrayQuit => {
                 let _ = slint::quit_event_loop();
             }
@@ -253,6 +264,18 @@ impl State {
         self.refresh_shell();
     }
 
+    pub fn set_remap_paused(&mut self, paused: bool) {
+        self.remap_paused = paused;
+        self.platform.set_remap_paused(paused);
+        self.refresh_shell();
+    }
+
+    pub fn set_clip_paused(&mut self, paused: bool) {
+        self.clip_paused = paused;
+        clipboard::set_paused(paused);
+        self.refresh_shell();
+    }
+
     fn backup_now(&mut self) {
         match self.data.backup_to(&Data::backups_dir(), self.data.settings.backup_keep) {
             Ok(p) => self.set_status(format!("バックアップしました: {}", p.display())),
@@ -288,6 +311,12 @@ impl State {
         });
         shell.on_clear_status(|| {
             with_state(|s| s.set_status(""));
+        });
+        shell.on_toggle_remap_pause(|| {
+            with_state(|s| s.set_remap_paused(!s.remap_paused));
+        });
+        shell.on_toggle_clip_pause(|| {
+            with_state(|s| s.set_clip_paused(!s.clip_paused));
         });
         shell.on_escape(|| {
             with_state(State::escape);
@@ -368,6 +397,8 @@ impl State {
         let shell = w.global::<Shell>();
         shell.set_status(self.status.as_str().into());
         shell.set_errors(self.errors.join("\n").into());
+        shell.set_remap_paused(self.remap_paused);
+        shell.set_clip_paused(self.clip_paused);
         let hint = |k: &str, what: &str| Hint { key: k.into(), what: what.into() };
         let choose = self.choose_label();
         let mut v = match self.tab {
@@ -415,12 +446,16 @@ impl State {
         s.last_used = model::now();
         s.uses = s.uses.saturating_add(1);
         let source = Source::new(VELQIT, format!("スニペット「{}」", s.name));
-        let entry = ClipEntry::new(ClipKind::Text, s.body.clone(), source);
-        self.choose_entry(entry);
+        // The clipboard is read before it gets overwritten by the expanded text.
+        let clip = if s.body.contains("{clipboard}") { clipboard::get_text().unwrap_or_default() } else { String::new() };
+        let ex = snippet_vars::expand(&s.body, chrono::Local::now().naive_local(), &clip);
+        let entry = ClipEntry::new(ClipKind::Text, ex.text, source);
+        self.choose_entry(entry, ex.cursor_back);
     }
 
-    /// Puts an entry on the clipboard and, if enabled, pastes it into the previous window.
-    fn choose_entry(&mut self, entry: ClipEntry) {
+    /// Puts an entry on the clipboard and, if enabled, pastes it into the previous window and
+    /// then moves the caret `cursor_back` characters to the left.
+    fn choose_entry(&mut self, entry: ClipEntry, cursor_back: usize) {
         if let Err(e) = clipboard::set_entry(&entry) {
             self.set_status(format!("クリップボードに書き込めません: {e}"));
             return;
@@ -431,7 +466,7 @@ impl State {
         self.dirty = true;
         if self.data.settings.paste_after_select {
             self.hide();
-            self.platform.paste_to_previous();
+            self.platform.paste_to_previous(cursor_back);
         } else {
             self.set_status("コピーしました");
             self.refresh_tab();

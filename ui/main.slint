@@ -1,5 +1,5 @@
 import { Palette } from "std-widgets.slint";
-import { Shell, Hint, KeyCap, Dim } from "common.slint";
+import { Shell, Hint, KeyCap, Dim, Chip } from "common.slint";
 import { ClipboardTab, Clip } from "clipboard_tab.slint";
 import { SnippetsTab, Snip } from "snippets_tab.slint";
 import { NotesTab, Notes } from "notes_tab.slint";
@@ -102,6 +102,13 @@ export component MainWindow inherits Window {
                 if Shell.current-tab == 3: RemapTab { }
                 if Shell.current-tab == 4: DataTabView { }
                 if Shell.current-tab == 5: SettingsTabView { }
+            }
+            Rectangle { height: 1px; background: Palette.border; }
+            HorizontalLayout {
+                spacing: 6px;
+                alignment: start;
+                Chip { text: Shell.remap-paused ? "キーリマップ: 一時停止中" : "キーリマップ: 動作中"; checked: Shell.remap-paused; clicked => { Shell.toggle-remap-pause(); } }
+                Chip { text: Shell.clip-paused ? "クリップボード履歴: 一時停止中" : "クリップボード履歴: 記録中"; checked: Shell.clip-paused; clicked => { Shell.toggle-clip-pause(); } }
             }
             if Shell.errors != "" || Shell.status != "" || Shell.hints.length > 0: Rectangle { height: 1px; background: Palette.border; }
             if Shell.errors != "": Text { text: Shell.errors; color: #e06c68; wrap: word-wrap; }

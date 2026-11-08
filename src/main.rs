@@ -2,6 +2,8 @@
 
 mod app;
 mod clipboard;
+mod content;
+mod format;
 mod keys;
 mod model;
 mod platform;

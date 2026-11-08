@@ -1,11 +1,13 @@
 use super::text::{app_label, model_of, one_line, preview, strings};
 use super::{State, Tab, with_state};
+use crate::content::Content;
 use crate::model::{self, ClipKind, Period, Snippet};
 use crate::{Clip, KV, ListItem, MainWindow};
 use slint::ComponentHandle;
 
 pub fn setup(w: &MainWindow) {
     let c = w.global::<Clip>();
+    c.set_content_options(strings(std::iter::once("すべての内容").chain(Content::ALL.map(Content::label))));
     c.set_period_options(strings(Period::ALL.map(Period::label)));
     c.on_nav(|d| {
         with_state(|s| {
@@ -66,6 +68,7 @@ pub fn setup(w: &MainWindow) {
                     let apps = s.data.history_apps();
                     s.clip_filter.app = idx.checked_sub(1).and_then(|i| apps.get(i)).map(|(a, _)| a.clone());
                 }
+                3 => s.clip_filter.content = idx.checked_sub(1).and_then(|i| Content::ALL.get(i)).copied(),
                 _ => s.clip_filter.period = Period::ALL.get(idx).copied().unwrap_or_default(),
             }
             s.clip_sel = 0;
@@ -141,11 +144,48 @@ pub fn setup(w: &MainWindow) {
             s.refresh_shell();
         });
     });
+    c.on_save_edit_new(|| {
+        with_state(|s| {
+            if let Some(i) = s.clip_current() {
+                let text = s.win().global::<Clip>().get_edit_text().to_string();
+                let (kind, source) = (s.data.history[i].kind, s.data.history[i].source.clone());
+                s.data.push_item(kind, text, source);
+                s.dirty = true;
+                s.set_status("新しい項目として保存しました");
+            }
+            s.clip_edit = None;
+            s.clip_refresh();
+            // The new (or moved) entry is history[0]; select it if the filters let it show.
+            if let Some(p) = s.clip_items.iter().position(|&h| h == 0) {
+                s.clip_sel = p;
+                s.clip_refresh();
+            }
+            s.refresh_shell();
+        });
+    });
     c.on_cancel_edit(|| {
         with_state(|s| {
             s.clip_edit = None;
             s.clip_refresh();
             s.refresh_shell();
+        });
+    });
+    c.set_transform_options(strings(crate::format::ALL.iter().map(|t| t.label())));
+    c.on_transform(|idx| {
+        with_state(|s| {
+            let Some(t) = usize::try_from(idx).ok().and_then(|n| crate::format::ALL.get(n)) else { return };
+            if s.clip_edit.is_none() {
+                return;
+            }
+            let g = s.win().global::<Clip>();
+            let text = g.get_edit_text().to_string();
+            let out = t.apply(&text);
+            if out == text {
+                s.set_status("変化はありませんでした");
+            } else {
+                g.set_edit_text(out.into());
+                s.set_status(format!("整形しました: {}（保存するまで反映されません）", t.label()));
+            }
         });
     });
     c.on_revert(|| {
@@ -207,7 +247,7 @@ impl State {
     fn clip_choose_selected(&mut self) {
         if let Some(i) = self.clip_current() {
             let entry = self.data.history[i].clone();
-            self.choose_entry(entry);
+            self.choose_entry(entry, 0);
         }
     }
 
@@ -217,7 +257,7 @@ impl State {
         match action {
             Row::Choose => {
                 let entry = self.data.history[i].clone();
-                self.choose_entry(entry);
+                self.choose_entry(entry, 0);
                 return;
             }
             Row::Pin => self.data.history[i].pinned = !self.data.history[i].pinned,
@@ -274,6 +314,7 @@ impl State {
             Some(ClipKind::Text) => 1,
             Some(ClipKind::Files) => 2,
         };
+        let content_index = f.content.and_then(|c| Content::ALL.iter().position(|&x| x == c)).map_or(0, |p| p as i32 + 1);
         let period_index = Period::ALL.iter().position(|&p| p == f.period).unwrap_or(0) as i32;
 
         let current = items.get(self.clip_sel).copied();
@@ -296,6 +337,7 @@ impl State {
         c.set_app_options(strings(app_options));
         c.set_app_index(app_index);
         c.set_kind_index(kind_index);
+        c.set_content_index(content_index);
         c.set_period_index(period_index);
         c.set_pinned_only(pinned_only);
         c.set_edited_only(edited_only);

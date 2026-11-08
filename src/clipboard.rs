@@ -30,6 +30,17 @@ pub fn notify() {
     }
 }
 
+static PAUSED: AtomicBool = AtomicBool::new(false);
+
+/// While paused, copies are not recorded (and are not recorded retroactively on resume).
+pub fn set_paused(paused: bool) {
+    PAUSED.store(paused, Ordering::Relaxed);
+}
+
+pub fn is_paused() -> bool {
+    PAUSED.load(Ordering::Relaxed)
+}
+
 /// Pushes the recording-related settings to the watcher thread.
 pub fn configure(s: &Settings) {
     RECORD_FILES.store(s.record_files, Ordering::Relaxed);
@@ -107,7 +118,7 @@ pub fn spawn_watcher(tx: Sender<ClipItem>, wake: crate::platform::Waker) {
                     {
                         s.clone_from(&source.app);
                     }
-                    if !crate::platform::clipboard_is_sensitive() && !is_excluded(&source.app) {
+                    if !is_paused() && !crate::platform::clipboard_is_sensitive() && !is_excluded(&source.app) {
                         let item = match read {
                             Read::Text(t) if !t.trim().is_empty() => Some((ClipKind::Text, t)),
                             Read::Files(f) => Some((ClipKind::Files, f.join("\n"))),
@@ -132,6 +143,12 @@ pub fn set_text(text: &str) -> Result<(), String> {
     arboard::Clipboard::new()
         .and_then(|mut c| c.set_text(text))
         .map_err(|e| e.to_string())
+}
+
+/// The current clipboard text, if it holds any.
+pub fn get_text() -> Option<String> {
+    let mut clip = arboard::Clipboard::new().ok()?;
+    retry(|| clip.get_text())
 }
 
 /// Puts a history entry back on the clipboard in its original form.

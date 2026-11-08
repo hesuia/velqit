@@ -110,6 +110,7 @@ export component SnippetsTab inherits HorizontalLayout {
                 vertical-stretch: 1;
                 edited => { Snip.body-edited(); }
             }
+            Dim { text: "変数: {date} 日付  {time} 時刻  {datetime} 日時  {clipboard} クリップボード  {cursor} 貼り付け後のカーソル位置"; }
         }
     }
 }

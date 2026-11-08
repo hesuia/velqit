@@ -25,6 +25,8 @@ const WM_APPLY_HOTKEYS: u32 = WM_APP + 1;
 const WM_TRAY: u32 = WM_APP + 2;
 const MENU_OPEN: usize = 1;
 const MENU_QUIT: usize = 2;
+const MENU_PAUSE_REMAP: usize = 3;
+const MENU_PAUSE_CLIP: usize = 4;
 
 static ENGINE: Mutex<Option<Engine>> = Mutex::new(None);
 static CAPTURE: Mutex<Option<Capture>> = Mutex::new(None);
@@ -87,6 +89,10 @@ impl Platform {
         Platform { thread_id: AtomicU32::new(thread_id) }
     }
 
+    pub fn set_remap_paused(&self, paused: bool) {
+        ENGINE.lock().unwrap().get_or_insert_with(Engine::new).set_paused(paused);
+    }
+
     pub fn apply(&self, settings: &Settings) -> Vec<String> {
         let mut errors = ENGINE.lock().unwrap().get_or_insert_with(Engine::new).set_rules(&settings.remaps);
 
@@ -114,7 +120,7 @@ impl Platform {
     }
 
     /// Switches back to the window that was active before our hotkey, and sends Ctrl+V.
-    pub fn paste_to_previous(&self) {
+    pub fn paste_to_previous(&self, cursor_back: usize) {
         let prev = PREV_WINDOW.load(Ordering::Relaxed);
         std::thread::spawn(move || unsafe {
             std::thread::sleep(Duration::from_millis(120));
@@ -129,6 +135,14 @@ impl Platform {
                 Action::Temp(v, false),
                 Action::Temp(VK_LCONTROL.0, false),
             ]);
+            if cursor_back > 0 {
+                // Let the target finish pasting before the caret moves.
+                std::thread::sleep(Duration::from_millis(120));
+                let left: Vec<Action> = (0..cursor_back)
+                    .flat_map(|_| [Action::Temp(VK_LEFT.0, true), Action::Temp(VK_LEFT.0, false)])
+                    .collect();
+                send(&left);
+            }
         });
     }
 
@@ -390,6 +404,11 @@ unsafe extern "system" fn tray_wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lpa
                     let menu = CreatePopupMenu().unwrap();
                     let _ = AppendMenuW(menu, MF_STRING, MENU_OPEN, w!("開く"));
                     let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
+                    let remap_paused = ENGINE.lock().unwrap().as_ref().is_some_and(Engine::paused);
+                    let checked = |on: bool| if on { MF_CHECKED } else { MF_UNCHECKED };
+                    let _ = AppendMenuW(menu, MF_STRING | checked(remap_paused), MENU_PAUSE_REMAP, w!("キーリマップを一時停止"));
+                    let _ = AppendMenuW(menu, MF_STRING | checked(crate::clipboard::is_paused()), MENU_PAUSE_CLIP, w!("クリップボード履歴を一時停止"));
+                    let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
                     let _ = AppendMenuW(menu, MF_STRING, MENU_QUIT, w!("終了"));
                     let mut pt = POINT::default();
                     let _ = GetCursorPos(&mut pt);
@@ -399,6 +418,8 @@ unsafe extern "system" fn tray_wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lpa
                     let _ = DestroyMenu(menu);
                     match cmd.0 as usize {
                         MENU_OPEN => emit(Event::TrayOpen),
+                        MENU_PAUSE_REMAP => emit(Event::TrayToggleRemap),
+                        MENU_PAUSE_CLIP => emit(Event::TrayToggleClip),
                         MENU_QUIT => emit(Event::TrayQuit),
                         _ => {}
                     }

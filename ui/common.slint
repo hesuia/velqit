@@ -152,6 +152,10 @@ export global Shell {
     in property <string> errors;
     in property <[Hint]> hints;
     in property <[string]> tab-tips;
+    in property <bool> remap-paused;
+    in property <bool> clip-paused;
+    callback toggle-remap-pause();
+    callback toggle-clip-pause();
     callback tab-selected(int);
     callback clear-status();
     callback escape();
