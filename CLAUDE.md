@@ -12,7 +12,7 @@ Development happens in WSL; the Windows build is cross-compiled and run on the W
 
 - Check both targets (keep clippy at 0 warnings on both): `cargo clippy` and `cargo clippy --target x86_64-pc-windows-gnu`
 - Unit tests (run natively): `cargo test`
-- Windows exe: `cargo build --release --target x86_64-pc-windows-gnu` (~2 min with LTO; `target/x86_64-pc-windows-gnu/release/velqit.exe`). For quick checks use `--profile fast` instead (no LTO; `target/x86_64-pc-windows-gnu/fast/velqit.exe`); build `--release` for what you hand over as a release.
+- Windows exe: `cargo build --release --target x86_64-pc-windows-gnu` (~2 min with LTO; `target/x86_64-pc-windows-gnu/release/velqit.exe`). Use `--profile fast` (no LTO, ~5 s incremental; `target/x86_64-pc-windows-gnu/fast/velqit.exe`) for exes the user only tests, and `--release` for real use / handover and for measuring memory or speed.
 - Run it on Windows by copying the exe under `/mnt/c/Users/Public/velqit-test/` — see `/windows-test`.
 
 ## Architecture
