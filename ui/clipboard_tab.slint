@@ -175,8 +175,8 @@ component ListPane inherits NavScope {
         choose-label: Clip.choose-label;
         menu: true;
         vertical-stretch: 1;
-        clicked(i) => { Clip.row-clicked(i); }
-        double-clicked(i) => { Clip.row-double-clicked(i); }
+        clicked(i) => { search.focus(); Clip.row-clicked(i); }
+        double-clicked(i) => { search.focus(); Clip.row-double-clicked(i); }
         star-clicked(i) => { Clip.star-clicked(i); }
         menu-choose(i) => { Clip.menu-choose(i); }
         menu-pin(i) => { Clip.menu-pin(i); }

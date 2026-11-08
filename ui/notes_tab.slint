@@ -71,7 +71,7 @@ export component NotesTab inherits HorizontalLayout {
             model: Notes.rows;
             selected: Notes.selected;
             vertical-stretch: 1;
-            clicked(i) => { Notes.row-clicked(i); }
+            clicked(i) => { search.focus(); Notes.row-clicked(i); }
         }
         }
     }

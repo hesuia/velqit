@@ -125,13 +125,17 @@ export component ApplyBar inherits HorizontalLayout {
     }
 }
 
-// Arrow keys and Enter for a list; everything else bubbles up.
+// Arrow keys and Enter for a list; everything else bubbles up. The arrows are caught before
+// the focused child (e.g. the search box) can swallow them to move its cursor.
 export component NavScope inherits FocusScope {
     callback nav(int);
     callback enter();
-    key-pressed(e) => {
+    capture-key-pressed(e) => {
         if e.text == Key.UpArrow { root.nav(-1); return accept; }
         if e.text == Key.DownArrow { root.nav(1); return accept; }
+        reject
+    }
+    key-pressed(e) => {
         if e.text == Key.Return { root.enter(); return accept; }
         reject
     }

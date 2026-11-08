@@ -66,8 +66,8 @@ export component SnippetsTab inherits HorizontalLayout {
             model: Snip.rows;
             selected: Snip.selected;
             vertical-stretch: 1;
-            clicked(i) => { Snip.row-clicked(i); }
-            double-clicked(i) => { Snip.row-double-clicked(i); }
+            clicked(i) => { search.focus(); Snip.row-clicked(i); }
+            double-clicked(i) => { search.focus(); Snip.row-double-clicked(i); }
         }
         }
     }
