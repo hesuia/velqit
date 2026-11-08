@@ -38,7 +38,13 @@ export component MainWindow inherits Window {
     min-height: 360px;
     background: Palette.background;
 
-    FocusScope {
+    fs := FocusScope {
+        // Tabs without a search box would leave no focus holder, so the shortcuts would be dead.
+        init => { self.focus(); }
+        property <int> tab: Shell.current-tab;
+        property <int> shown: Shell.focus-token;
+        changed tab => { if self.tab >= 3 { self.focus(); } }
+        changed shown => { if Shell.current-tab >= 3 { self.focus(); } }
         // Window-wide shortcuts. Caught before the focused widget; only Ctrl combinations that
         // text fields do not use themselves.
         capture-key-pressed(e) => {
@@ -48,7 +54,7 @@ export component MainWindow inherits Window {
                 return accept;
             }
             if e.text >= "1" && e.text <= "6" { Shell.tab-selected(e.text.to-float() - 1); return accept; }
-            if (e.text == "f" || e.text == "F") && Shell.current-tab <= 2 { Shell.find-token += 1; return accept; }
+            if (e.text == "f" || e.text == "F") && Shell.current-tab <= 2 && !Clip.editing { Shell.find-token += 1; return accept; }
             if (e.text == "n" || e.text == "N") && Shell.current-tab == 1 { Snip.add(); return accept; }
             if (e.text == "n" || e.text == "N") && Shell.current-tab == 2 { Notes.add(); return accept; }
             if (e.text == "p" || e.text == "P") && Shell.current-tab == 0 && Clip.has-detail && !Clip.editing { Clip.toggle-pin(); return accept; }

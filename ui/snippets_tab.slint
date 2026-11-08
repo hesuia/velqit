@@ -15,6 +15,7 @@ export global Snip {
     in-out property <string> body;
     in property <string> meta;
     in property <int> select-key;
+    in property <int> name-focus-token;
 
     callback nav(int);
     callback enter();
@@ -87,7 +88,13 @@ export component SnippetsTab inherits HorizontalLayout {
             HorizontalLayout {
                 spacing: 8px;
                 Dim { text: "名前"; vertical-alignment: center; }
-                LineEdit { text <=> Snip.name; font-size: 16px; edited => { Snip.name-edited(); } }
+                name-edit := LineEdit {
+                    text <=> Snip.name;
+                    font-size: 16px;
+                    edited => { Snip.name-edited(); }
+                    property <int> token: Snip.name-focus-token;
+                    changed token => { self.focus(); self.select-all(); }
+                }
             }
             HorizontalLayout {
                 spacing: 6px;

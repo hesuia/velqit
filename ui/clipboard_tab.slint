@@ -91,6 +91,7 @@ component Detail inherits VerticalLayout {
         if Clip.editing: TextEdit {
             text <=> Clip.edit-text;
             vertical-stretch: 1;
+            init => { self.focus(); }
         }
         if !Clip.editing: VerticalLayout {
             spacing: 4px;
@@ -147,6 +148,9 @@ component ListPane inherits NavScope {
     changed token => { search.focus(); }
     in property <int> find: Shell.find-token;
     changed find => { search.focus(); }
+    // Back to the list after an edit ends, so the arrow keys and shortcuts keep working.
+    in property <bool> editing: Clip.editing;
+    changed editing => { if !self.editing { search.focus(); } }
     init => { search.focus(); }
     nav(d) => { Clip.nav(d); }
     enter => { Clip.enter(); }

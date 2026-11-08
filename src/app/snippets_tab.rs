@@ -73,6 +73,8 @@ pub fn setup(w: &MainWindow) {
             s.win().global::<Snip>().set_search("".into());
             s.dirty = true;
             s.snip_refresh(true);
+            let c = s.win().global::<Snip>();
+            c.set_name_focus_token(c.get_name_focus_token() + 1);
         });
     });
     c.on_choose(|| {
