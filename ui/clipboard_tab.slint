@@ -93,7 +93,7 @@ component Detail inherits VerticalLayout {
             for kv in Clip.meta: HorizontalLayout {
                 spacing: 10px;
                 Dim { text: kv.k; width: 70px; }
-                Text { text: kv.v; wrap: word-wrap; horizontal-stretch: 1; font-size: 12px; }
+                Text { text: kv.v; overflow: elide; horizontal-stretch: 1; min-width: 0px; preferred-width: 0px; font-size: 12px; }
             }
             if Clip.can-filter-app: HorizontalLayout {
                 alignment: start;

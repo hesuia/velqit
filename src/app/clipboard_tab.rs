@@ -332,7 +332,7 @@ impl State {
         let kv = |k: &str, v: String| KV { k: k.into(), v: v.into() };
         let mut meta = vec![kv("コピー元", if e.source.app.is_empty() { "不明".into() } else { e.source.app.clone() })];
         if !e.source.title.is_empty() {
-            meta.push(kv("ウィンドウ", e.source.title.clone()));
+            meta.push(kv("ウィンドウ", one_line(&e.source.title, 200)));
         }
         meta.push(kv("最終コピー", format!("{}（{}）", model::datetime(e.time), model::ago(e.time))));
         meta.push(kv("初回コピー", format!("{}（計 {} 回）", model::datetime(e.created), e.count)));
