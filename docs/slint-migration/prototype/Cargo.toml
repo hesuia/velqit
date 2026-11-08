@@ -1,0 +1,26 @@
+[package]
+name = "slint_proto"
+version = "0.1.0"
+edition = "2024"
+
+[features]
+# Adds the OpenGL renderer (pick it at runtime with SLINT_BACKEND=winit-femtovg).
+gl = ["slint/renderer-femtovg"]
+
+[dependencies]
+slint = { version = "1.18.1", default-features = false, features = ["std", "compat-1-2", "backend-winit", "renderer-software"] }
+windows = { version = "0.62", features = [
+    "Win32_Foundation", "Win32_UI_WindowsAndMessaging", "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_Shell", "Win32_System_LibraryLoader", "Win32_UI_Input", "Win32_System_Threading",
+    "Win32_System_ProcessStatus", "Win32_Security",
+] }
+
+[build-dependencies]
+slint-build = "1.18.1"
+
+[profile.release]
+opt-level = 3
+lto = true
+strip = true
+codegen-units = 1
+

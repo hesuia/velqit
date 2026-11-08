@@ -1,0 +1,93 @@
+import { PlainEditor } from "editor.slint";
+import { TextEdit, Button, ListView, CheckBox, TabWidget, VerticalBox, HorizontalBox } from "std-widgets.slint";
+
+export component NoteWindow inherits Window {
+    title: "ノート";
+    default-font-family: "Yu Gothic UI";
+    always-on-top: true;
+    preferred-width: 440px;
+    preferred-height: 400px;
+    min-width: 300px;
+    min-height: 220px;
+    VerticalLayout {
+        padding: 8px;
+        PlainEditor {
+            text: "横スクロールの確認用: 長い行を入力してください。";
+        }
+    }
+}
+
+export component MainWindow inherits Window {
+    title: "velqit slint prototype";
+    default-font-family: "Yu Gothic UI";
+    preferred-width: 720px;
+    preferred-height: 560px;
+    min-width: 420px;
+    min-height: 300px;
+    in property <string> status;
+    in property <[string]> rows;
+    in-out property <bool> wrap: false;
+    callback open-note();
+
+    VerticalLayout {
+        padding: 8px;
+        spacing: 8px;
+        Text {
+            text: root.status;
+            color: #888;
+            font-size: 12px;
+        }
+        TabWidget {
+            Tab {
+                title: "エディタ(自作)";
+                VerticalLayout {
+                    spacing: 8px;
+                    HorizontalLayout {
+                        spacing: 8px;
+                        alignment: start;
+                        CheckBox {
+                            text: "折り返す";
+                            toggled => { root.wrap = self.checked; }
+                        }
+                        Button {
+                            text: "ノートを別ウィンドウで開く";
+                            clicked => { root.open-note(); }
+                        }
+                    }
+                    PlainEditor {
+                        wrap: root.wrap;
+                        text: "自作エディタ(TextInput)です。日本語入力、変換候補の選択、長い行の横スクロール、選択範囲の見た目を確認してください。";
+                    }
+                }
+            }
+            Tab {
+                title: "エディタ(標準)";
+                VerticalLayout {
+                    spacing: 8px;
+                    Text {
+                        text: "比較用: 標準の TextEdit。変換中の見た目を自作版と比べてください。";
+                        color: #888;
+                        font-size: 12px;
+                    }
+                    TextEdit {
+                        wrap: root.wrap ? word-wrap : no-wrap;
+                        text: "標準の TextEdit です。";
+                    }
+                }
+            }
+            Tab {
+                title: "リスト (5000行)";
+                ListView {
+                    for row in root.rows : Rectangle {
+                        height: 28px;
+                        Text {
+                            x: 8px;
+                            text: row;
+                            vertical-alignment: center;
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
