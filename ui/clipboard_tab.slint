@@ -30,6 +30,7 @@ export global Clip {
     in property <string> original;
     in property <bool> can-filter-app;
     in property <int> select-key;
+    in property <[string]> transform-options;
 
     callback nav(int);
     callback enter();
@@ -51,6 +52,7 @@ export global Clip {
     callback save-edit();
     callback cancel-edit();
     callback revert();
+    callback transform(int);
     callback to-snippet();
     callback to-note();
     callback filter-app();
@@ -78,6 +80,14 @@ component Detail inherits VerticalLayout {
             Btn { text: Clip.choose-label; primary: true; clicked => { Clip.choose(); } }
             Chip { text: Clip.pinned ? "★ ピン留め中" : "☆ ピン留め"; checked: Clip.pinned; clicked => { Clip.toggle-pin(); } }
             if Clip.is-text: Btn { text: "編集"; clicked => { Clip.start-edit(); } }
+            if Clip.is-text: Dim { text: "整形"; vertical-alignment: center; }
+            if Clip.is-text: ComboBox {
+                model: Clip.transform-options;
+                current-index: -1;
+                min-width: 0px;
+                preferred-width: 200px;
+                selected => { Clip.transform(self.current-index); self.current-index = -1; }
+            }
         }
         VerticalLayout {
             spacing: 2px;

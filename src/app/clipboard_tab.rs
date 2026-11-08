@@ -148,6 +148,26 @@ pub fn setup(w: &MainWindow) {
             s.refresh_shell();
         });
     });
+    c.set_transform_options(strings(crate::format::ALL.iter().map(|t| t.label())));
+    c.on_transform(|idx| {
+        with_state(|s| {
+            let (Some(i), Some(t)) = (s.clip_current(), usize::try_from(idx).ok().and_then(|n| crate::format::ALL.get(n))) else {
+                return;
+            };
+            if s.data.history[i].kind != ClipKind::Text {
+                return;
+            }
+            let out = t.apply(&s.data.history[i].text);
+            if out == s.data.history[i].text {
+                s.set_status("変化はありませんでした");
+                return;
+            }
+            s.data.history[i].edit(out);
+            s.dirty = true;
+            s.clip_refresh();
+            s.set_status(format!("整形しました: {}（「これに戻す」で元に戻せます）", t.label()));
+        });
+    });
     c.on_revert(|| {
         with_state(|s| {
             if let Some(i) = s.clip_current() {
