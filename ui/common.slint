@@ -130,7 +130,10 @@ export component ApplyBar inherits HorizontalLayout {
 export component NavScope inherits FocusScope {
     callback nav(int);
     callback enter();
+    // Tab: return true when it was used (otherwise it moves the focus as usual).
+    callback tab() -> bool;
     capture-key-pressed(e) => {
+        if e.text == Key.Tab && root.tab() { return accept; }
         if e.text == Key.UpArrow { root.nav(-1); return accept; }
         if e.text == Key.DownArrow { root.nav(1); return accept; }
         reject

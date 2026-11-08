@@ -106,6 +106,16 @@ pub fn setup(w: &MainWindow) {
             s.clip_refresh();
         });
     });
+    c.on_sugg_accept(|| {
+        with_state(|s| {
+            let any = !s.clip_sugg.is_empty();
+            if any {
+                s.clip_accept_suggestion(s.clip_sugg_sel);
+            }
+            any
+        })
+        .unwrap_or(false)
+    });
     c.on_sugg_clicked(|i| {
         with_state(|s| s.clip_accept_suggestion(i.max(0) as usize));
     });
