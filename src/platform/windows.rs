@@ -1,12 +1,11 @@
 //! Win32 backend. A dedicated thread owns the low-level keyboard hook, the registered
 //! hotkeys and the tray icon window, and runs their message loop.
 
-use super::{Event, HotkeyAction};
+use super::{Event, HotkeyAction, Waker};
 use crate::keys;
 use crate::model::{Settings, Source};
 use crate::remap::{Action, Engine};
 use crossbeam_channel::Sender;
-use eframe::egui;
 use std::sync::atomic::{AtomicIsize, AtomicU32, Ordering};
 use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
@@ -31,7 +30,7 @@ static ENGINE: Mutex<Option<Engine>> = Mutex::new(None);
 static CAPTURE: Mutex<Option<Capture>> = Mutex::new(None);
 static PREV_WINDOW: AtomicIsize = AtomicIsize::new(0);
 static TRAY_HWND: AtomicIsize = AtomicIsize::new(0);
-static EVENTS: OnceLock<(Sender<Event>, egui::Context)> = OnceLock::new();
+static EVENTS: OnceLock<(Sender<Event>, Waker)> = OnceLock::new();
 /// Hotkeys waiting to be (re)registered by the platform thread, and the resulting errors.
 static PENDING_HOTKEYS: Mutex<Vec<(HotkeyAction, String)>> = Mutex::new(Vec::new());
 static HOTKEY_ERRORS: Mutex<Vec<String>> = Mutex::new(Vec::new());
@@ -68,16 +67,16 @@ pub struct Platform {
 }
 
 fn emit(ev: Event) {
-    if let Some((tx, ctx)) = EVENTS.get() {
+    if let Some((tx, wake)) = EVENTS.get() {
         let _ = tx.send(ev);
-        ctx.request_repaint();
+        wake();
     }
 }
 
 impl Platform {
     /// Must be called on the main thread after the event loop has been created.
-    pub fn start(ctx: egui::Context, tx: Sender<Event>) -> Self {
-        let _ = EVENTS.set((tx, ctx));
+    pub fn start(wake: Waker, tx: Sender<Event>) -> Self {
+        let _ = EVENTS.set((tx, wake));
         unregister_raw_input();
         let (id_tx, id_rx) = std::sync::mpsc::channel();
         std::thread::Builder::new()
@@ -271,7 +270,7 @@ pub fn ensure_single_instance() -> bool {
 }
 
 /// winit registers the process for raw keyboard/mouse input, which stops our low-level
-/// keyboard hook from being called. egui only uses window messages, so drop the registration.
+/// keyboard hook from being called. winit/egui only use window messages, so drop the registration.
 fn unregister_raw_input() {
     use windows::Win32::UI::Input::{RAWINPUTDEVICE, RIDEV_REMOVE, RegisterRawInputDevices};
     let devices = [2u16, 6].map(|usage| RAWINPUTDEVICE {
@@ -340,8 +339,8 @@ unsafe extern "system" fn keyboard_hook(code: i32, wparam: WPARAM, lparam: LPARA
                 _ => {
                     if let Some(cap) = CAPTURE.lock().unwrap().as_mut() {
                         cap.feed(vk, down);
-                        if let Some((_, ctx)) = EVENTS.get() {
-                            ctx.request_repaint();
+                        if let Some((_, wake)) = EVENTS.get() {
+                            wake();
                         }
                         return LRESULT(1);
                     }

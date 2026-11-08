@@ -1,13 +1,13 @@
 //! Fallback for platforms without a native backend yet (Linux support is planned).
 
-use super::Event;
+use super::{Event, Waker};
 use crate::model::{Settings, Source};
 use crossbeam_channel::Sender;
 
 pub struct Platform;
 
 impl Platform {
-    pub fn start(_ctx: eframe::egui::Context, _tx: Sender<Event>) -> Self {
+    pub fn start(_wake: Waker, _tx: Sender<Event>) -> Self {
         Platform
     }
 

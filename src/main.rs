@@ -33,8 +33,10 @@ fn main() -> eframe::Result {
             fonts::install_cjk_font(&cc.egui_ctx);
             let (clip_tx, clip_rx) = crossbeam_channel::unbounded();
             let (ev_tx, ev_rx) = crossbeam_channel::unbounded();
-            clipboard::spawn_watcher(clip_tx, cc.egui_ctx.clone());
-            let platform = platform::Platform::start(cc.egui_ctx.clone(), ev_tx);
+            let ctx = cc.egui_ctx.clone();
+            let wake: platform::Waker = std::sync::Arc::new(move || ctx.request_repaint());
+            clipboard::spawn_watcher(clip_tx, wake.clone());
+            let platform = platform::Platform::start(wake, ev_tx);
             Ok(Box::new(app::VelqitApp::new(&cc.egui_ctx, data, clip_rx, ev_rx, platform)))
         }),
     )
