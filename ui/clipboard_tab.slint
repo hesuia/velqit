@@ -9,10 +9,9 @@ export global Clip {
     in property <string> choose-label: "貼り付け";
     in property <string> search-hint: "検索…  type: app: in: is: で絞り込み";
     // filters
-    in property <[string]> type-entries;
-    in property <[string]> app-entries;
-    in property <[string]> period-entries;
-    in property <[string]> state-entries;
+    // search-token completions under the search box
+    in property <[string]> suggestions;
+    in property <int> sugg-selected;
     // detail
     in property <bool> has-detail;
     in property <string> detail-title;
@@ -36,8 +35,7 @@ export global Clip {
     callback menu-pin(int);
     callback menu-delete(int);
     callback search-edited();
-    callback filter-pick(int, int);
-    callback clear-filters();
+    callback sugg-clicked(int);
     callback clear-unpinned();
     callback choose();
     callback toggle-pin();
@@ -126,33 +124,6 @@ component Detail inherits VerticalLayout {
     }
 }
 
-// The "絞り込み" button: a menu that puts `type:` / `app:` / `in:` / `is:` tokens into the search.
-component FilterMenu inherits Rectangle {
-    width: btn.preferred-width;
-    cm := ContextMenuArea {
-        Menu {
-            Menu {
-                title: "種類";
-                for t[i] in Clip.type-entries: MenuItem { title: t; activated => { Clip.filter-pick(0, i); } }
-            }
-            Menu {
-                title: "コピー元";
-                for a[i] in Clip.app-entries: MenuItem { title: a; activated => { Clip.filter-pick(1, i); } }
-            }
-            Menu {
-                title: "期間";
-                for p[i] in Clip.period-entries: MenuItem { title: p; activated => { Clip.filter-pick(2, i); } }
-            }
-            Menu {
-                title: "状態";
-                for st[i] in Clip.state-entries: MenuItem { title: st; activated => { Clip.filter-pick(3, i); } }
-            }
-            MenuItem { title: "絞り込みを解除"; activated => { Clip.clear-filters(); } }
-        }
-    }
-    btn := Btn { text: "絞り込み ▾"; clicked => { cm.show({ x: 0px, y: root.height }); } }
-}
-
 component ListPane inherits NavScope {
     in property <int> token: Shell.focus-token;
     changed token => { search.focus(); }
@@ -166,14 +137,30 @@ component ListPane inherits NavScope {
     enter => { Clip.enter(); }
     VerticalLayout {
     spacing: 6px;
-    HorizontalLayout {
-        spacing: 6px;
-        search := LineEdit {
-            placeholder-text: Clip.search-hint;
-            text <=> Clip.search;
-            edited => { Clip.search-edited(); }
+    search := LineEdit {
+        placeholder-text: Clip.search-hint;
+        text <=> Clip.search;
+        edited => { Clip.search-edited(); }
+    }
+    if Clip.suggestions.length > 0: Rectangle {
+        height: Clip.suggestions.length * 26px + 4px;
+        background: Palette.alternate-background;
+        border-radius: 4px;
+        border-width: 1px;
+        border-color: Palette.border;
+        VerticalLayout {
+            padding: 2px;
+            for sg[i] in Clip.suggestions: Rectangle {
+                height: 26px;
+                border-radius: 3px;
+                background: i == Clip.sugg-selected ? Palette.accent-background.with-alpha(0.35) : (ta.has-hover ? Palette.control-background : transparent);
+                HorizontalLayout {
+                    padding-left: 8px;
+                    Text { text: sg; color: Palette.foreground; vertical-alignment: center; overflow: elide; }
+                }
+                ta := TouchArea { clicked => { search.focus(); Clip.sugg-clicked(i); } }
+            }
         }
-        FilterMenu { }
     }
     Rectangle { height: 1px; background: Palette.border; }
     if Clip.rows.length == 0: EmptyState {

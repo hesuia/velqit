@@ -72,6 +72,10 @@ pub struct State {
     clip_items: Vec<usize>,
     clip_rows: Vec<Option<usize>>,
     clip_sel: usize,
+    /// Search tokens offered for completion, the highlighted one, and whether Esc dismissed them.
+    clip_sugg: Vec<String>,
+    clip_sugg_sel: usize,
+    clip_sugg_off: bool,
     clip_edit: Option<(ClipKind, String)>,
     // snippets tab
     snip_sort: SnippetSort,
@@ -146,6 +150,9 @@ fn start(data: Data, start_hidden: bool, tab: i32) {
         clip_items: Vec::new(),
         clip_rows: Vec::new(),
         clip_sel: 0,
+        clip_sugg: Vec::new(),
+        clip_sugg_sel: 0,
+        clip_sugg_off: false,
         clip_edit: None,
         snip_sort: SnippetSort::Name,
         snip_items: Vec::new(),
@@ -371,6 +378,10 @@ impl State {
 
     fn escape(&mut self) {
         match self.tab {
+            Tab::Clipboard if !self.clip_sugg.is_empty() => {
+                self.clip_sugg_off = true;
+                self.clip_refresh();
+            }
             Tab::Clipboard if self.clip_edit.is_some() => {
                 self.clip_edit = None;
                 self.clip_refresh();

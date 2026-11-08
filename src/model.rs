@@ -282,11 +282,6 @@ impl Parsed {
     }
 }
 
-/// True when `word` is a filter token (`type:url`, ...) rather than free text.
-pub fn is_filter_token(word: &str) -> bool {
-    Parsed::new(word).text.is_empty()
-}
-
 /// Toggles `token` in `query`: removes it when present, otherwise appends it after dropping
 /// every token that starts with `exclusive` (one value per group, e.g. a single `type:`).
 pub fn toggle_token(query: &str, token: &str, exclusive: Option<&str>) -> String {
@@ -301,9 +296,36 @@ pub fn toggle_token(query: &str, token: &str, exclusive: Option<&str>) -> String
     words.join(" ")
 }
 
-/// `query` without its filter tokens.
-pub fn strip_tokens(query: &str) -> String {
-    query.split_whitespace().filter(|w| !is_filter_token(w)).collect::<Vec<_>>().join(" ")
+/// The search token keys, for completion.
+const TOKEN_KEYS: [&str; 4] = ["type:", "app:", "in:", "is:"];
+/// Most completions shown at once.
+const MAX_SUGGESTIONS: usize = 8;
+
+/// Indices into `all` (search tokens) that complete the word being typed at the end of `query`:
+/// `type:u` offers `type:url`, and a bare `ty` offers every `type:` value. Nothing is offered
+/// when the query ends in whitespace or the word is already a complete token.
+pub fn suggestions(query: &str, all: &[String]) -> Vec<usize> {
+    if query.ends_with(char::is_whitespace) {
+        return Vec::new();
+    }
+    let Some(word) = query.split_whitespace().last().map(str::to_lowercase) else { return Vec::new() };
+    let prefix = if word.contains(':') {
+        word.clone()
+    } else if word.chars().count() >= 2 {
+        match TOKEN_KEYS.iter().find(|k| k.starts_with(word.as_str())) {
+            Some(k) => k.to_string(),
+            None => return Vec::new(),
+        }
+    } else {
+        return Vec::new();
+    };
+    (0..all.len()).filter(|&i| all[i].to_lowercase().starts_with(&prefix) && all[i].to_lowercase() != word).take(MAX_SUGGESTIONS).collect()
+}
+
+/// `query` with its last word replaced by `token`, ready for the next word.
+pub fn complete(query: &str, token: &str) -> String {
+    let head = query.trim_end().rsplit_once(char::is_whitespace).map_or("", |(h, _)| h);
+    if head.is_empty() { format!("{token} ") } else { format!("{head} {token} ") }
 }
 
 impl ClipFilter {
@@ -731,7 +753,16 @@ mod tests {
         assert_eq!(toggle_token("foo type:url", "type:mail", Some("type:")), "foo type:mail");
         assert_eq!(toggle_token("foo TYPE:URL", "type:url", Some("type:")), "foo");
         assert_eq!(toggle_token("is:pin", "is:edited", None), "is:pin is:edited");
-        assert_eq!(strip_tokens("foo is:pin bar type:bogus in:week"), "foo bar type:bogus");
+        let all: Vec<String> = ["type:url", "type:mail", "app:chrome.exe", "in:today", "is:pin"].map(String::from).into();
+        assert_eq!(suggestions("foo ty", &all), [0, 1]);
+        assert_eq!(suggestions("type:u", &all), [0]);
+        assert_eq!(suggestions("type:url", &all), Vec::<usize>::new());
+        assert_eq!(suggestions("APP:", &all), [2]);
+        assert_eq!(suggestions("foo ", &all), Vec::<usize>::new());
+        assert_eq!(suggestions("t", &all), Vec::<usize>::new());
+        assert_eq!(suggestions("hello", &all), Vec::<usize>::new());
+        assert_eq!(complete("foo type:u", "type:url"), "foo type:url ");
+        assert_eq!(complete("ty", "type:url"), "type:url ");
     }
 
     #[test]

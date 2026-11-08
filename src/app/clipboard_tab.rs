@@ -4,7 +4,7 @@ use crate::model::{self, ClipKind, Snippet};
 use crate::{Clip, KV, ListItem, MainWindow};
 use slint::ComponentHandle;
 
-/// Entries of the filter menu: (label, search token). `type:` and `in:` hold one value each.
+/// Search tokens offered while typing: (token, description). `type:`, `app:` and `in:` hold one value each.
 const TYPE_ENTRIES: [(&str, &str); 8] = [
     ("URL", "type:url"),
     ("メールアドレス", "type:mail"),
@@ -17,31 +17,41 @@ const TYPE_ENTRIES: [(&str, &str); 8] = [
 ];
 const PERIOD_ENTRIES: [(&str, &str); 3] = [("今日", "in:today"), ("7日以内", "in:week"), ("30日以内", "in:month")];
 const STATE_ENTRIES: [(&str, &str); 2] = [("ピン留めのみ", "is:pin"), ("編集済みのみ", "is:edited")];
-/// How many source apps the filter menu lists.
-const MENU_APPS: usize = 12;
+/// How many source apps are offered for completion.
+const SUGGEST_APPS: usize = 30;
 
 /// Source apps in the history with their entry counts, most frequent first.
 fn top_apps(history: &[model::ClipEntry]) -> Vec<(String, usize)> {
     let mut map = std::collections::BTreeMap::<&str, usize>::new();
-    for e in history.iter().filter(|e| !e.source.app.is_empty()) {
+    for e in history.iter().filter(|e| !e.source.app.is_empty() && !e.source.app.contains(char::is_whitespace)) {
         *map.entry(e.source.app.as_str()).or_default() += 1;
     }
     let mut v: Vec<(String, usize)> = map.into_iter().map(|(a, n)| (a.to_string(), n)).collect();
     v.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
-    v.truncate(MENU_APPS);
+    v.truncate(SUGGEST_APPS);
     v
 }
 
-/// Menu labels, marked with a dot when their token is in the search.
-fn menu_labels(query: &str, entries: &[(&str, &str)]) -> Vec<String> {
-    let words: Vec<String> = query.split_whitespace().map(str::to_lowercase).collect();
-    entries.iter().map(|(l, t)| if words.iter().any(|w| *w == t.to_lowercase()) { format!("● {l}") } else { l.to_string() }).collect()
+/// Every search token that can be completed, with a short description.
+fn token_candidates(history: &[model::ClipEntry]) -> Vec<(String, String)> {
+    let fixed = TYPE_ENTRIES.iter().chain(&PERIOD_ENTRIES).chain(&STATE_ENTRIES).map(|(l, t)| (t.to_string(), l.to_string()));
+    let apps = top_apps(history).into_iter().map(|(a, n)| (format!("app:{a}"), format!("{n}件")));
+    let mut v: Vec<_> = fixed.collect();
+    // Keep the groups together: type, app, period, state.
+    v.splice(TYPE_ENTRIES.len()..TYPE_ENTRIES.len(), apps);
+    v
 }
 
 pub fn setup(w: &MainWindow) {
     let c = w.global::<Clip>();
     c.on_nav(|d| {
         with_state(|s| {
+            if !s.clip_sugg.is_empty() {
+                let last = s.clip_sugg.len() - 1;
+                s.clip_sugg_sel = if d < 0 { s.clip_sugg_sel.saturating_sub(1) } else { (s.clip_sugg_sel + 1).min(last) };
+                s.clip_refresh();
+                return;
+            }
             let last = s.clip_items.len().saturating_sub(1);
             s.clip_sel = if d < 0 { s.clip_sel.saturating_sub(1) } else { (s.clip_sel + 1).min(last) };
             s.confirm_key += 1;
@@ -50,6 +60,10 @@ pub fn setup(w: &MainWindow) {
     });
     c.on_enter(|| {
         with_state(|s| {
+            if !s.clip_sugg.is_empty() {
+                s.clip_accept_suggestion(s.clip_sugg_sel);
+                return;
+            }
             if s.clip_edit.is_none() {
                 s.clip_choose_selected();
             }
@@ -86,26 +100,14 @@ pub fn setup(w: &MainWindow) {
     c.on_search_edited(|| {
         with_state(|s| {
             s.clip_filter.query = s.win().global::<Clip>().get_search().to_string();
+            s.clip_sugg_off = false;
+            s.clip_sugg_sel = 0;
             s.clip_sel = 0;
             s.clip_refresh();
         });
     });
-    c.on_filter_pick(|group, idx| {
-        with_state(|s| {
-            let idx = idx.max(0) as usize;
-            let (token, exclusive) = match group {
-                0 => (TYPE_ENTRIES.get(idx).map(|e| e.1.to_string()), Some("type:")),
-                1 => (top_apps(&s.data.history).get(idx).map(|(a, _)| format!("app:{a}")), Some("app:")),
-                2 => (PERIOD_ENTRIES.get(idx).map(|e| e.1.to_string()), Some("in:")),
-                _ => (STATE_ENTRIES.get(idx).map(|e| e.1.to_string()), None),
-            };
-            if let Some(token) = token {
-                s.clip_set_query(model::toggle_token(&s.clip_filter.query, &token, exclusive));
-            }
-        });
-    });
-    c.on_clear_filters(|| {
-        with_state(|s| s.clip_set_query(model::strip_tokens(&s.clip_filter.query)));
+    c.on_sugg_clicked(|i| {
+        with_state(|s| s.clip_accept_suggestion(i.max(0) as usize));
     });
     c.on_clear_unpinned(|| {
         with_state(|s| {
@@ -284,7 +286,16 @@ impl State {
     }
 
     /// Replaces the search text (also shown in the search box) and refreshes the list.
+    fn clip_accept_suggestion(&mut self, k: usize) {
+        if let Some(token) = self.clip_sugg.get(k) {
+            let query = model::complete(&self.clip_filter.query, token);
+            self.clip_set_query(query);
+        }
+    }
+
     fn clip_set_query(&mut self, query: String) {
+        self.clip_sugg_off = false;
+        self.clip_sugg_sel = 0;
         self.win().global::<Clip>().set_search(query.as_str().into());
         self.clip_filter.query = query;
         self.clip_sel = 0;
@@ -327,6 +338,15 @@ impl State {
         self.clip_rows = map;
 
         let f = &self.clip_filter;
+        let cands = token_candidates(history);
+        let tokens: Vec<String> = cands.iter().map(|(t, _)| t.clone()).collect();
+        let shown = if self.clip_sugg_off || self.clip_edit.is_some() { Vec::new() } else { model::suggestions(&f.query, &tokens) };
+        let sugg_labels: Vec<String> = shown.iter().map(|&i| format!("{}    {}", cands[i].0, cands[i].1)).collect();
+        let sugg: Vec<String> = shown.iter().map(|&i| tokens[i].clone()).collect();
+        let sugg_sel = self.clip_sugg_sel.min(sugg.len().saturating_sub(1));
+        self.clip_sugg = sugg;
+        self.clip_sugg_sel = sugg_sel;
+
         let current = items.get(self.clip_sel).copied();
         self.clip_items = items;
         // An edit belongs to the entry it started on; drop it if the selection moved away.
@@ -346,17 +366,8 @@ impl State {
         c.set_selected(sel_row);
         c.set_count(count.into());
         c.set_choose_label(choose.into());
-        c.set_type_entries(strings(menu_labels(&f.query, &TYPE_ENTRIES)));
-        let apps = top_apps(history);
-        let app_tokens: Vec<_> = apps.iter().map(|(a, _)| (a.as_str(), format!("app:{a}"))).collect();
-        let app_entries: Vec<_> = app_tokens.iter().map(|(a, t)| (*a, t.as_str())).collect();
-        let mut app_labels = menu_labels(&f.query, &app_entries);
-        for (l, (_, n)) in app_labels.iter_mut().zip(&apps) {
-            *l = format!("{l}（{n}）");
-        }
-        c.set_app_entries(strings(app_labels));
-        c.set_period_entries(strings(menu_labels(&f.query, &PERIOD_ENTRIES)));
-        c.set_state_entries(strings(menu_labels(&f.query, &STATE_ENTRIES)));
+        c.set_suggestions(strings(sugg_labels));
+        c.set_sugg_selected(sugg_sel as i32);
         c.set_select_key(self.confirm_key);
         c.set_editing(self.clip_edit.is_some());
 
