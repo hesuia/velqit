@@ -45,6 +45,8 @@ export component NotesTab inherits HorizontalLayout {
         width: (root.width - 40px) * 0.38;
         in property <int> token: Shell.focus-token;
         changed token => { search.focus(); }
+        in property <int> find: Shell.find-token;
+        changed find => { search.focus(); }
         init => { search.focus(); }
         nav(d) => { Notes.nav(d); }
         enter => { Notes.enter(); }

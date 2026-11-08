@@ -371,14 +371,15 @@ impl State {
         let hint = |k: &str, what: &str| Hint { key: k.into(), what: what.into() };
         let choose = self.choose_label();
         let mut v = match self.tab {
-            Tab::Clipboard if self.clip_edit.is_some() => vec![hint("Esc", "編集をやめる")],
+            Tab::Clipboard if self.clip_edit.is_some() => vec![hint("Ctrl+S", "保存"), hint("Esc", "編集をやめる")],
             Tab::Clipboard => {
-                vec![hint("↑↓", "選択"), hint("Enter", choose), hint("ダブルクリック", choose), hint("右クリック", "ピン留め・削除"), hint("Esc", "閉じる")]
+                vec![hint("↑↓", "選択"), hint("Enter", choose), hint("ダブルクリック", choose), hint("右クリック", "ピン留め・削除"), hint("Ctrl+P", "ピン留め"), hint("Ctrl+F", "検索"), hint("Esc", "閉じる")]
             }
-            Tab::Snippets => vec![hint("↑↓", "選択"), hint("Enter", choose), hint("ダブルクリック", choose), hint("Esc", "閉じる")],
-            Tab::Notes => vec![hint("↑↓", "選択"), hint("Enter", "本文を編集")],
+            Tab::Snippets => vec![hint("↑↓", "選択"), hint("Enter", choose), hint("ダブルクリック", choose), hint("Ctrl+N", "新規"), hint("Ctrl+F", "検索"), hint("Esc", "閉じる")],
+            Tab::Notes => vec![hint("↑↓", "選択"), hint("Enter", "本文を編集"), hint("Ctrl+N", "新規"), hint("Ctrl+P", "ピン留め"), hint("Ctrl+F", "検索")],
             _ => Vec::new(),
         };
+        v.push(hint("Ctrl+1〜6", "タブ切替"));
         if let Some(key) = self.hotkey_for(self.tab) {
             v.push(hint(key, if self.tab == Tab::Notes { "どこからでも新規メモ" } else { "どこからでも開く" }));
         }

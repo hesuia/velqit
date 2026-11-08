@@ -145,6 +145,8 @@ component Filters inherits HorizontalLayout {
 component ListPane inherits NavScope {
     in property <int> token: Shell.focus-token;
     changed token => { search.focus(); }
+    in property <int> find: Shell.find-token;
+    changed find => { search.focus(); }
     init => { search.focus(); }
     nav(d) => { Clip.nav(d); }
     enter => { Clip.enter(); }

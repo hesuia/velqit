@@ -1,8 +1,8 @@
 import { Palette } from "std-widgets.slint";
 import { Shell, Hint, KeyCap, Dim } from "common.slint";
-import { ClipboardTab } from "clipboard_tab.slint";
-import { SnippetsTab } from "snippets_tab.slint";
-import { NotesTab } from "notes_tab.slint";
+import { ClipboardTab, Clip } from "clipboard_tab.slint";
+import { SnippetsTab, Snip } from "snippets_tab.slint";
+import { NotesTab, Notes } from "notes_tab.slint";
 import { RemapTab } from "remap_tab.slint";
 import { DataTabView } from "data_tab.slint";
 import { SettingsTabView } from "settings_tab.slint";
@@ -39,6 +39,23 @@ export component MainWindow inherits Window {
     background: Palette.background;
 
     FocusScope {
+        // Window-wide shortcuts. Caught before the focused widget; only Ctrl combinations that
+        // text fields do not use themselves.
+        capture-key-pressed(e) => {
+            if !e.modifiers.control { return reject; }
+            if e.text == Key.Tab {
+                Shell.tab-selected(Math.mod(Shell.current-tab + (e.modifiers.shift ? 5 : 1), 6));
+                return accept;
+            }
+            if e.text >= "1" && e.text <= "6" { Shell.tab-selected(e.text.to-float() - 1); return accept; }
+            if (e.text == "f" || e.text == "F") && Shell.current-tab <= 2 { Shell.find-token += 1; return accept; }
+            if (e.text == "n" || e.text == "N") && Shell.current-tab == 1 { Snip.add(); return accept; }
+            if (e.text == "n" || e.text == "N") && Shell.current-tab == 2 { Notes.add(); return accept; }
+            if (e.text == "p" || e.text == "P") && Shell.current-tab == 0 && Clip.has-detail && !Clip.editing { Clip.toggle-pin(); return accept; }
+            if (e.text == "p" || e.text == "P") && Shell.current-tab == 2 && Notes.has-detail { Notes.toggle-pin(); return accept; }
+            if (e.text == "s" || e.text == "S") && Shell.current-tab == 0 && Clip.editing { Clip.save-edit(); return accept; }
+            reject
+        }
         key-pressed(e) => {
             if e.text == Key.Escape { Shell.escape(); return accept; }
             reject

@@ -146,6 +146,8 @@ export struct Hint { key: string, what: string }
 export global Shell {
     in-out property <int> current-tab;
     in property <int> focus-token;
+    // Bumped by Ctrl+F; the list tabs move focus to their search box.
+    in-out property <int> find-token;
     in property <string> status;
     in property <string> errors;
     in property <[Hint]> hints;
