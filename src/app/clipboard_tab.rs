@@ -1,11 +1,13 @@
 use super::text::{app_label, model_of, one_line, preview, strings};
 use super::{State, Tab, with_state};
+use crate::content::Content;
 use crate::model::{self, ClipKind, Period, Snippet};
 use crate::{Clip, KV, ListItem, MainWindow};
 use slint::ComponentHandle;
 
 pub fn setup(w: &MainWindow) {
     let c = w.global::<Clip>();
+    c.set_content_options(strings(std::iter::once("すべての内容").chain(Content::ALL.map(Content::label))));
     c.set_period_options(strings(Period::ALL.map(Period::label)));
     c.on_nav(|d| {
         with_state(|s| {
@@ -66,6 +68,7 @@ pub fn setup(w: &MainWindow) {
                     let apps = s.data.history_apps();
                     s.clip_filter.app = idx.checked_sub(1).and_then(|i| apps.get(i)).map(|(a, _)| a.clone());
                 }
+                3 => s.clip_filter.content = idx.checked_sub(1).and_then(|i| Content::ALL.get(i)).copied(),
                 _ => s.clip_filter.period = Period::ALL.get(idx).copied().unwrap_or_default(),
             }
             s.clip_sel = 0;
@@ -311,6 +314,7 @@ impl State {
             Some(ClipKind::Text) => 1,
             Some(ClipKind::Files) => 2,
         };
+        let content_index = f.content.and_then(|c| Content::ALL.iter().position(|&x| x == c)).map_or(0, |p| p as i32 + 1);
         let period_index = Period::ALL.iter().position(|&p| p == f.period).unwrap_or(0) as i32;
 
         let current = items.get(self.clip_sel).copied();
@@ -333,6 +337,7 @@ impl State {
         c.set_app_options(strings(app_options));
         c.set_app_index(app_index);
         c.set_kind_index(kind_index);
+        c.set_content_index(content_index);
         c.set_period_index(period_index);
         c.set_pinned_only(pinned_only);
         c.set_edited_only(edited_only);

@@ -194,6 +194,8 @@ pub struct ClipFilter {
     /// Matched case-insensitively against the text and the source window title.
     pub query: String,
     pub kind: Option<ClipKind>,
+    /// Detected content of text entries (URL, colour code, ...).
+    pub content: Option<crate::content::Content>,
     /// Source app; `Some("")` means "unknown".
     pub app: Option<String>,
     pub period: Period,
@@ -209,6 +211,7 @@ impl ClipFilter {
 
     pub fn matches(&self, e: &ClipEntry, now: u64) -> bool {
         if self.kind.is_some_and(|k| k != e.kind)
+            || self.content.is_some_and(|c| e.kind != ClipKind::Text || !c.detect(&e.text))
             || self.app.as_ref().is_some_and(|a| *a != e.source.app)
             || e.time < self.period.since(now)
             || (self.pinned_only && !e.pinned)
@@ -625,6 +628,10 @@ mod tests {
         assert_eq!(f(ClipFilter::default()), [true, true]);
         assert_eq!(f(ClipFilter { query: "docs".into(), ..Default::default() }), [true, false]);
         assert_eq!(f(ClipFilter { kind: Some(ClipKind::Files), ..Default::default() }), [false, true]);
+        let mut u = ClipEntry::new(ClipKind::Text, "https://example.com".into(), Source::default());
+        u.time = t;
+        let url = ClipFilter { content: Some(crate::content::Content::Url), ..Default::default() };
+        assert_eq!([&a, &b, &u].map(|e| url.matches(e, t)), [false, false, true]);
         assert_eq!(f(ClipFilter { app: Some("chrome.exe".into()), ..Default::default() }), [true, false]);
         assert_eq!(f(ClipFilter { app: Some(String::new()), ..Default::default() }), [false, true]);
         assert_eq!(f(ClipFilter { period: Period::Week, ..Default::default() }), [true, false]);

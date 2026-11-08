@@ -11,6 +11,8 @@ export global Clip {
     // filters
     in property <[string]> kind-options: ["すべての種類", "テキスト", "ファイル"];
     in property <int> kind-index;
+    in property <[string]> content-options;
+    in property <int> content-index;
     in property <[string]> app-options;
     in property <int> app-index;
     in property <[string]> period-options: ["全期間", "今日", "7日以内", "30日以内"];
@@ -141,6 +143,14 @@ component Filters inherits HorizontalLayout {
         model: Clip.kind-options;
         current-index: Clip.kind-index;
         selected => { Clip.filter-changed(0, self.current-index); }
+    }
+    ComboBox {
+        min-width: 0px;
+        preferred-width: 0px;
+        horizontal-stretch: 1;
+        model: Clip.content-options;
+        current-index: Clip.content-index;
+        selected => { Clip.filter-changed(3, self.current-index); }
     }
     ComboBox {
         min-width: 0px;
