@@ -255,13 +255,7 @@ impl State {
                 ClipKind::Files => format!("[ファイル] {}", one_line(&e.text, 300)),
                 _ => one_line(&e.text, 300),
             };
-            let mut meta = model::ago(e.time);
-            if !e.source.app.is_empty() {
-                meta.push_str(&format!(" · {}", app_label(&e.source.app)));
-            }
-            if e.edited.is_some() {
-                meta.push_str(" · 編集済み");
-            }
+            let meta = model::ago(e.time);
             if k == self.clip_sel {
                 sel_row = rows.len() as i32;
             }
@@ -315,14 +309,18 @@ impl State {
         };
         let e = &self.data.history[i];
         let title = match e.kind {
-            ClipKind::Text => format!("テキスト（{} 文字）", e.text.chars().count()),
-            ClipKind::Files => format!("ファイル（{} 件）", e.text.lines().count()),
+            ClipKind::Text => "テキスト",
+            ClipKind::Files => "ファイル",
         };
         let kv = |k: &str, v: String| KV { k: k.into(), v: v.into() };
         let mut meta = vec![kv("コピー元", if e.source.app.is_empty() { "不明".into() } else { e.source.app.clone() })];
         if !e.source.title.is_empty() {
             meta.push(kv("ウィンドウ", one_line(&e.source.title, 200)));
         }
+        meta.push(match e.kind {
+            ClipKind::Text => kv("サイズ", format!("{} 文字・{} 行・{} バイト", e.text.chars().count(), e.text.lines().count(), e.text.len())),
+            ClipKind::Files => kv("ファイル", format!("{} 件", e.text.lines().count())),
+        });
         meta.push(kv("最終コピー", format!("{}（{}）", model::datetime(e.time), model::ago(e.time))));
         meta.push(kv("初回コピー", format!("{}（計 {} 回）", model::datetime(e.created), e.count)));
         if let Some(t) = e.edited {
