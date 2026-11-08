@@ -11,6 +11,15 @@ pub fn strings(v: impl IntoIterator<Item = impl Into<SharedString>>) -> ModelRc<
     model_of(v.into_iter().map(Into::into).collect())
 }
 
+/// Whitespace collapsed into single spaces, cut to `max` characters; for one-line list rows.
+pub fn one_line(text: &str, max: usize) -> String {
+    let s: String = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    match s.char_indices().nth(max) {
+        Some((i, _)) => format!("{}…", &s[..i]),
+        None => s,
+    }
+}
+
 pub fn preview(text: &str, max: usize) -> String {
     let one_line: String = text.split_whitespace().collect::<Vec<_>>().join(" ");
     let s = if max > 200 { text } else { one_line.as_str() };

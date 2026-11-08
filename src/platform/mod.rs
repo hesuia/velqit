@@ -11,7 +11,7 @@ mod other;
 pub use self::other::*;
 
 /// Called from background threads after they queue something for the UI thread.
-/// The UI layer decides what it does (egui: request a repaint; Slint: `invoke_from_event_loop`).
+/// The UI layer decides what it does (Slint: `invoke_from_event_loop`).
 pub type Waker = std::sync::Arc<dyn Fn() + Send + Sync>;
 
 #[cfg_attr(not(windows), allow(dead_code))]

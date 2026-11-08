@@ -101,10 +101,10 @@ pub fn with_state<R>(f: impl FnOnce(&mut State) -> R) -> Option<R> {
 }
 
 /// Runs the event loop until the user quits from the tray.
-pub fn run(data: Data, start_hidden: bool) {
+pub fn run(data: Data, start_hidden: bool, tab: i32) {
     // The platform code needs the event loop to exist (it removes winit's raw-input
     // registration), so everything else starts from inside the loop.
-    Timer::single_shot(Duration::ZERO, move || start(data, start_hidden));
+    Timer::single_shot(Duration::ZERO, move || start(data, start_hidden, tab));
     slint::run_event_loop_until_quit().expect("event loop");
     with_state(|s| {
         s.save();
@@ -112,7 +112,7 @@ pub fn run(data: Data, start_hidden: bool) {
     });
 }
 
-fn start(data: Data, start_hidden: bool) {
+fn start(data: Data, start_hidden: bool, tab: i32) {
     let (clip_tx, clip_rx) = crossbeam_channel::unbounded();
     let (ev_tx, ev_rx) = crossbeam_channel::unbounded();
     // Background threads queue work, then ask the UI thread to drain it.
@@ -163,7 +163,15 @@ fn start(data: Data, start_hidden: bool) {
     });
     TIMER.with(|t| *t.borrow_mut() = Some(timer));
     if !start_hidden {
-        with_state(|s| s.show(Tab::Clipboard));
+        with_state(|s| {
+            s.show(Tab::from_index(tab));
+            // Debug aid: `--open-note` also opens the first note in its own window.
+            if std::env::args().any(|a| a == "--open-note")
+                && let Some(id) = s.data.notes.first().map(|n| n.id)
+            {
+                s.open_note_window(id);
+            }
+        });
     }
 }
 

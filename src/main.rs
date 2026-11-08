@@ -14,5 +14,7 @@ fn main() {
         return;
     }
     let start_hidden = std::env::args().any(|a| a == "--hidden");
-    app::run(model::Data::load(), start_hidden);
+    // Debug aid: `--tab N` opens on that tab (0 = clipboard ... 5 = settings).
+    let tab = std::env::args().skip_while(|a| a != "--tab").nth(1).and_then(|n| n.parse().ok()).unwrap_or(0);
+    app::run(model::Data::load(), start_hidden, tab);
 }

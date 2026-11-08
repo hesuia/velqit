@@ -60,7 +60,7 @@ export component SettingsTabView inherits ScrollView {
             HorizontalLayout {
                 spacing: 8px;
                 Text { text: "最大件数"; vertical-alignment: center; }
-                SpinBox { minimum: 10; maximum: 10000; value <=> SettingsTab.history-limit; edited => { SettingsTab.changed(); } }
+                SpinBox { width: 150px; minimum: 10; maximum: 10000; value <=> SettingsTab.history-limit; edited => { SettingsTab.changed(); } }
                 Dim { text: "件　超えた分は古い順に削除（ピン留めは残る）"; vertical-alignment: center; }
             }
         }
@@ -69,7 +69,7 @@ export component SettingsTabView inherits ScrollView {
             HorizontalLayout {
                 spacing: 8px;
                 Text { text: "ピン留めしていないメモを"; vertical-alignment: center; }
-                SpinBox { minimum: 0; maximum: 3650; value <=> SettingsTab.note-expire-days; edited => { SettingsTab.changed(); } }
+                SpinBox { width: 150px; minimum: 0; maximum: 3650; value <=> SettingsTab.note-expire-days; edited => { SettingsTab.changed(); } }
                 Text { text: "日で自動削除"; vertical-alignment: center; }
                 Dim { text: "（0 で削除しない）"; vertical-alignment: center; }
             }

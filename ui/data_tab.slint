@@ -32,7 +32,7 @@ export component DataTabView inherits ScrollView {
                 spacing: 8px;
                 CheckBox { text: "1日1回、自動で取る"; checked <=> DataTab.auto-backup; toggled => { DataTab.settings-changed(); } }
                 Text { text: "・ 残す数"; vertical-alignment: center; }
-                SpinBox { minimum: 1; maximum: 100; value <=> DataTab.backup-keep; edited => { DataTab.settings-changed(); } }
+                SpinBox { width: 150px; minimum: 1; maximum: 100; value <=> DataTab.backup-keep; edited => { DataTab.settings-changed(); } }
                 Text { text: "個"; vertical-alignment: center; }
                 Rectangle { horizontal-stretch: 1; }
             }

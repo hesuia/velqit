@@ -2,11 +2,11 @@
 
 This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
 
-velqit: clipboard history, snippets, notes and key remapping in one tray app (Rust + eframe/egui). Windows is the primary target; Linux only has the GUI and data features so far.
+velqit: clipboard history, snippets, notes and key remapping in one tray app (Rust + Slint, software renderer). Windows is the primary target; Linux only has the GUI and data features so far.
 
 ## Commands
 
-**Migration in progress (egui -> Slint, see docs/slint-migration/HANDOFF.md).** The old egui UI is parked in `old_egui/` (not compiled) until each tab is ported to `ui/*.slint` + `src/app.rs`. After cloning, run `scripts/apply-slint-patch.sh` once (builds `vendor/i-slint-core` with the IME patch; Cargo.toml needs it).
+**After cloning, run `scripts/apply-slint-patch.sh` once.** It downloads `i-slint-core` into `vendor/` (untracked) and applies `patches/i-slint-core-1.18.1.patch` (IME composition drawing); `Cargo.toml` points `[patch.crates-io]` at it. Re-run it when bumping slint, and update the version/patch in the script.
 
 Development happens in WSL; the Windows build is cross-compiled and run on the Windows host.
 
@@ -20,15 +20,20 @@ Development happens in WSL; the Windows build is cross-compiled and run on the W
 - `src/remap.rs` is the OS-independent remap engine (pure state machine, unit-tested). Platform code only feeds it key events and sends back the returned `Action`s. Add remap behavior and tests here, not in the backend.
 - `src/platform/windows.rs` owns one thread with the low-level keyboard hook, `RegisterHotKey` and the tray window. `platform/other.rs` is the stub for non-Windows; keep both APIs identical.
 - `src/keys.rs` key names use Windows virtual-key codes; other backends must translate.
-- `src/app/` is the window: `mod.rs` has the shared state, tab bar and hint/status bar; one `*_tab.rs` per tab; `widgets.rs` has the shared layout pieces (`section`, `list_row`, `primary_button`, `confirm_button`, `empty_state`, `apply_bar`). Keep the layout consistent: list on the left, chosen item on the right with its main action first (filled) and delete last; settings in titled `section`s with a one-line description.
+- `ui/*.slint` is the UI: `main.slint` (window, tab bar, hint/status bar), `common.slint` (shared pieces: `Section`, `ItemList`, `ConfirmButton`, `ApplyBar`, `Chip`, ...), one `*_tab.slint` per tab, `note_window.slint`. Each tab keeps its state and callbacks in a `global` (`Clip`, `Snip`, `Notes`, `Remap`, `DataTab`, `SettingsTab`, `Shell`). Keep the layout consistent: list on the left, chosen item on the right with its main action first (filled) and delete last; settings in titled `Section`s with a one-line description.
+- `src/app/` is the Rust side: `mod.rs` has `State` (all UI state, in a thread-local reached via `with_state`), the event pump and window lifecycle; one `*_tab.rs` per tab with `setup` (registers callbacks once) and `*_refresh` (pushes data into the globals); `markdown.rs` turns note text into preview blocks; `text.rs` has formatting helpers.
+- Background threads (platform, clipboard watcher) never touch the UI; they queue work and call a `Waker`, which does `invoke_from_event_loop(pump)`.
+- No window exists until the first hotkey / tray action (keeps a hidden tray app small). Debug aids: `--hidden`, `--tab N`, `--open-note`.
 - Settings, history, snippets and notes all live in one `data.json` (`%APPDATA%\velqit\data\`), written atomically from `model.rs`.
 
 ## Gotchas
 
 - winit registers raw keyboard input at startup, which silently stops our `WH_KEYBOARD_LL` hook from being called. `Platform::start` removes that registration (`unregister_raw_input`); it must run after the event loop exists. Do not remove it.
 - Injected keys carry `dwExtraInfo` tags (`TAG_OUT` / `TAG_TEMP`) so the hook ignores them. `TAG_OUT` events are reported back to the engine as held keys; `TAG_TEMP` (modifier tweaks, paste) are not. Never hold the `ENGINE` lock while calling `SendInput`.
-- egui's bundled fonts lack Japanese and emoji. Japanese comes from a system font (`install_cjk_font`); don't use emoji in the UI, they render as tofu. Use plain text or `★ ☆ ×`.
-- `eframe` features are limited to `glow` + `x11` on purpose (`wgpu`/`wayland` pull in versions that don't resolve).
+- Only the software renderer is enabled (`renderer-software`), on purpose: ~10 MB resident vs ~90 MB with OpenGL. Enabling another renderer makes it the default and loses that.
+- Slint struct/global fields are kebab-case in `.slint` and snake_case in Rust. Never call into `with_state` while already inside it (a Slint setter that fires a callback synchronously would re-enter); `with_state` returns `None` instead of panicking in that case.
+- Don't use emoji in the UI; use plain text or `★ ☆ ×`. The font is `Yu Gothic UI` (Windows).
+- Text fields that the user types in are bound two-way to a global (`text <=> Snip.body`) and only (re)loaded from Rust when the selection changes, otherwise the cursor jumps.
 
 ## Conventions
 

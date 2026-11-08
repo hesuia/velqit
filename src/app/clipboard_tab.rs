@@ -1,4 +1,4 @@
-use super::text::{app_label, model_of, preview, strings};
+use super::text::{app_label, model_of, one_line, preview, strings};
 use super::{State, Tab, with_state};
 use crate::model::{self, ClipKind, Period, Snippet};
 use crate::{Clip, KV, ListItem, MainWindow};
@@ -263,8 +263,8 @@ impl State {
                 map.push(None);
             }
             let text = match e.kind {
-                ClipKind::Files => format!("[ファイル] {}", preview(&e.text, 300)),
-                _ => preview(&e.text, 300),
+                ClipKind::Files => format!("[ファイル] {}", one_line(&e.text, 300)),
+                _ => one_line(&e.text, 300),
             };
             let mut meta = model::ago(e.time);
             if !e.source.app.is_empty() {

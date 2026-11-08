@@ -275,7 +275,7 @@ pub fn reapply_raw_input_fix() {
 }
 
 /// winit registers the process for raw keyboard/mouse input, which stops our low-level
-/// keyboard hook from being called. winit/egui only use window messages, so drop the registration.
+/// keyboard hook from being called. winit only uses window messages, so drop the registration.
 pub fn unregister_raw_input() {
     use windows::Win32::UI::Input::{RAWINPUTDEVICE, RIDEV_REMOVE, RegisterRawInputDevices};
     let devices = [2u16, 6].map(|usage| RAWINPUTDEVICE {

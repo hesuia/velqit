@@ -110,6 +110,13 @@ mod tests {
     }
 
     #[test]
+    fn inline_markdown_parses() {
+        for t in ["**太字** と *斜体* と ~~取消~~", "`code` と [link](https://example.com)", "- 入れ子 **a *b* c**", "a < b > c"] {
+            assert!(StyledText::from_markdown(t).is_ok(), "{t}");
+        }
+    }
+
+    #[test]
     fn unclosed_code_block_is_kept() {
         assert_eq!(blocks("```\nabc")[0].kind, CODE);
     }
