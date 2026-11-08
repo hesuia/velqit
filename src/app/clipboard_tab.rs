@@ -207,7 +207,7 @@ impl State {
     fn clip_choose_selected(&mut self) {
         if let Some(i) = self.clip_current() {
             let entry = self.data.history[i].clone();
-            self.choose_entry(entry);
+            self.choose_entry(entry, 0);
         }
     }
 
@@ -217,7 +217,7 @@ impl State {
         match action {
             Row::Choose => {
                 let entry = self.data.history[i].clone();
-                self.choose_entry(entry);
+                self.choose_entry(entry, 0);
                 return;
             }
             Row::Pin => self.data.history[i].pinned = !self.data.history[i].pinned,

@@ -134,6 +134,12 @@ pub fn set_text(text: &str) -> Result<(), String> {
         .map_err(|e| e.to_string())
 }
 
+/// The current clipboard text, if it holds any.
+pub fn get_text() -> Option<String> {
+    let mut clip = arboard::Clipboard::new().ok()?;
+    retry(|| clip.get_text())
+}
+
 /// Puts a history entry back on the clipboard in its original form.
 pub fn set_entry(e: &ClipEntry) -> Result<(), String> {
     match e.kind {

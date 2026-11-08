@@ -12,6 +12,7 @@ mod note_window;
 mod notes_tab;
 mod remap_tab;
 mod settings_tab;
+mod snippet_vars;
 mod snippets_tab;
 mod text;
 
@@ -415,12 +416,16 @@ impl State {
         s.last_used = model::now();
         s.uses = s.uses.saturating_add(1);
         let source = Source::new(VELQIT, format!("スニペット「{}」", s.name));
-        let entry = ClipEntry::new(ClipKind::Text, s.body.clone(), source);
-        self.choose_entry(entry);
+        // The clipboard is read before it gets overwritten by the expanded text.
+        let clip = if s.body.contains("{clipboard}") { clipboard::get_text().unwrap_or_default() } else { String::new() };
+        let ex = snippet_vars::expand(&s.body, chrono::Local::now().naive_local(), &clip);
+        let entry = ClipEntry::new(ClipKind::Text, ex.text, source);
+        self.choose_entry(entry, ex.cursor_back);
     }
 
-    /// Puts an entry on the clipboard and, if enabled, pastes it into the previous window.
-    fn choose_entry(&mut self, entry: ClipEntry) {
+    /// Puts an entry on the clipboard and, if enabled, pastes it into the previous window and
+    /// then moves the caret `cursor_back` characters to the left.
+    fn choose_entry(&mut self, entry: ClipEntry, cursor_back: usize) {
         if let Err(e) = clipboard::set_entry(&entry) {
             self.set_status(format!("クリップボードに書き込めません: {e}"));
             return;
@@ -431,7 +436,7 @@ impl State {
         self.dirty = true;
         if self.data.settings.paste_after_select {
             self.hide();
-            self.platform.paste_to_previous();
+            self.platform.paste_to_previous(cursor_back);
         } else {
             self.set_status("コピーしました");
             self.refresh_tab();

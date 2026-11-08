@@ -114,7 +114,7 @@ impl Platform {
     }
 
     /// Switches back to the window that was active before our hotkey, and sends Ctrl+V.
-    pub fn paste_to_previous(&self) {
+    pub fn paste_to_previous(&self, cursor_back: usize) {
         let prev = PREV_WINDOW.load(Ordering::Relaxed);
         std::thread::spawn(move || unsafe {
             std::thread::sleep(Duration::from_millis(120));
@@ -129,6 +129,14 @@ impl Platform {
                 Action::Temp(v, false),
                 Action::Temp(VK_LCONTROL.0, false),
             ]);
+            if cursor_back > 0 {
+                // Let the target finish pasting before the caret moves.
+                std::thread::sleep(Duration::from_millis(120));
+                let left: Vec<Action> = (0..cursor_back)
+                    .flat_map(|_| [Action::Temp(VK_LEFT.0, true), Action::Temp(VK_LEFT.0, false)])
+                    .collect();
+                send(&left);
+            }
         });
     }
 
