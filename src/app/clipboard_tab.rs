@@ -1,10 +1,11 @@
 use super::text::{model_of, one_line, preview, strings};
 use super::{State, Tab, with_state};
 use crate::model::{self, ClipKind, Snippet};
+use crate::search;
 use crate::{Clip, KV, ListItem, MainWindow};
 use slint::ComponentHandle;
 
-/// Search tokens offered while typing: (token, description). `type:`, `app:` and `in:` hold one value each.
+/// Search tokens offered after `[`: (description, token).
 const TYPE_ENTRIES: [(&str, &str); 8] = [
     ("URL", "type:url"),
     ("メールアドレス", "type:mail"),
@@ -23,7 +24,7 @@ const SUGGEST_APPS: usize = 30;
 /// Source apps in the history with their entry counts, most frequent first.
 fn top_apps(history: &[model::ClipEntry]) -> Vec<(String, usize)> {
     let mut map = std::collections::BTreeMap::<&str, usize>::new();
-    for e in history.iter().filter(|e| !e.source.app.is_empty() && !e.source.app.contains(char::is_whitespace)) {
+    for e in history.iter().filter(|e| !e.source.app.is_empty()) {
         *map.entry(e.source.app.as_str()).or_default() += 1;
     }
     let mut v: Vec<(String, usize)> = map.into_iter().map(|(a, n)| (a.to_string(), n)).collect();
@@ -32,14 +33,19 @@ fn top_apps(history: &[model::ClipEntry]) -> Vec<(String, usize)> {
     v
 }
 
-/// Every search token that can be completed, with a short description.
+/// Every search token that can be completed, with a short description: the keys first, then
+/// the values grouped as type, app, period, state.
 fn token_candidates(history: &[model::ClipEntry]) -> Vec<(String, String)> {
-    let fixed = TYPE_ENTRIES.iter().chain(&PERIOD_ENTRIES).chain(&STATE_ENTRIES).map(|(l, t)| (t.to_string(), l.to_string()));
+    let keys = [("type:", "種類"), ("app:", "コピー元"), ("in:", "期間"), ("is:", "状態")];
     let apps = top_apps(history).into_iter().map(|(a, n)| (format!("app:{a}"), format!("{n}件")));
-    let mut v: Vec<_> = fixed.collect();
-    // Keep the groups together: type, app, period, state.
-    v.splice(TYPE_ENTRIES.len()..TYPE_ENTRIES.len(), apps);
-    v
+    let value = |(l, t): &(&str, &str)| (t.to_string(), l.to_string());
+    keys.iter()
+        .map(|(k, d)| (k.to_string(), d.to_string()))
+        .chain(TYPE_ENTRIES.iter().map(value))
+        .chain(apps)
+        .chain(PERIOD_ENTRIES.iter().map(value))
+        .chain(STATE_ENTRIES.iter().map(value))
+        .collect()
 }
 
 pub fn setup(w: &MainWindow) {
@@ -252,7 +258,7 @@ pub fn setup(w: &MainWindow) {
         with_state(|s| {
             if let Some(i) = s.clip_current() {
                 let token = format!("app:{}", s.data.history[i].source.app);
-                s.clip_set_query(model::toggle_token(&s.clip_filter.query, &token, Some("app:")));
+                s.clip_set_query(search::toggle_token(&s.clip_filter.query, &token));
             }
         });
     });
@@ -298,7 +304,7 @@ impl State {
     /// Replaces the search text (also shown in the search box) and refreshes the list.
     fn clip_accept_suggestion(&mut self, k: usize) {
         if let Some(token) = self.clip_sugg.get(k) {
-            let query = model::complete(&self.clip_filter.query, token);
+            let query = search::complete(&self.clip_filter.query, token);
             self.clip_set_query(query);
         }
     }
@@ -350,7 +356,7 @@ impl State {
         let f = &self.clip_filter;
         let cands = token_candidates(history);
         let tokens: Vec<String> = cands.iter().map(|(t, _)| t.clone()).collect();
-        let shown = if self.clip_sugg_off || self.clip_edit.is_some() { Vec::new() } else { model::suggestions(&f.query, &tokens) };
+        let shown = if self.clip_sugg_off || self.clip_edit.is_some() { Vec::new() } else { search::suggestions(&f.query, &tokens) };
         let sugg_labels: Vec<String> = shown.iter().map(|&i| format!("{}    {}", cands[i].0, cands[i].1)).collect();
         let sugg: Vec<String> = shown.iter().map(|&i| tokens[i].clone()).collect();
         let sugg_sel = self.clip_sugg_sel.min(sugg.len().saturating_sub(1));

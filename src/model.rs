@@ -178,7 +178,7 @@ impl Period {
     }
 
     /// The value of an `in:` search token.
-    fn from_token(v: &str) -> Option<Self> {
+    pub(crate) fn from_token(v: &str) -> Option<Self> {
         match v {
             "today" => Some(Period::Today),
             "week" => Some(Period::Week),
@@ -206,7 +206,7 @@ pub enum TypeSel {
 }
 
 impl TypeSel {
-    fn matches(self, e: &ClipEntry) -> bool {
+    pub(crate) fn matches(self, e: &ClipEntry) -> bool {
         match self {
             TypeSel::Kind(k) => e.kind == k,
             TypeSel::Content(c) => e.kind == ClipKind::Text && c.detect(&e.text),
@@ -214,7 +214,7 @@ impl TypeSel {
     }
 
     /// The value of a `type:` search token.
-    fn from_token(v: &str) -> Option<Self> {
+    pub(crate) fn from_token(v: &str) -> Option<Self> {
         use crate::content::Content as C;
         Some(match v {
             "text" => TypeSel::Kind(ClipKind::Text),
@@ -231,106 +231,16 @@ impl TypeSel {
 }
 
 /// Which history entries to show. The search text may contain tokens that narrow the list
-/// further: `type:url`, `app:chrome`, `in:today|week|month`, `is:pin|edited`.
+/// further, see [`crate::search`].
 #[derive(Clone, Default, PartialEq, Debug)]
 pub struct ClipFilter {
     /// Matched case-insensitively against the text and the source window title.
     pub query: String,
 }
 
-/// A search string split into its tokens and the remaining free text.
-#[derive(Default, Debug, PartialEq)]
-struct Parsed {
-    text: String,
-    ty: Option<TypeSel>,
-    /// Lower-case part of the source executable name.
-    app: Option<String>,
-    period: Period,
-    pinned: bool,
-    edited: bool,
-}
-
-impl Parsed {
-    fn new(query: &str) -> Self {
-        let mut p = Parsed::default();
-        let mut words = Vec::new();
-        for w in query.split_whitespace() {
-            let lower = w.to_lowercase();
-            let hit = match lower.split_once(':') {
-                Some(("type", v)) => TypeSel::from_token(v).inspect(|&t| p.ty = Some(t)).is_some(),
-                Some(("app", v)) if !v.is_empty() => {
-                    p.app = Some(v.to_string());
-                    true
-                }
-                Some(("in", v)) => Period::from_token(v).inspect(|&x| p.period = x).is_some(),
-                Some(("is", "pin" | "pinned")) => {
-                    p.pinned = true;
-                    true
-                }
-                Some(("is", "edited")) => {
-                    p.edited = true;
-                    true
-                }
-                _ => false,
-            };
-            if !hit {
-                words.push(w);
-            }
-        }
-        p.text = words.join(" ").to_lowercase();
-        p
-    }
-}
-
-/// Toggles `token` in `query`: removes it when present, otherwise appends it after dropping
-/// every token that starts with `exclusive` (one value per group, e.g. a single `type:`).
-pub fn toggle_token(query: &str, token: &str, exclusive: Option<&str>) -> String {
-    let on = query.split_whitespace().any(|w| w.eq_ignore_ascii_case(token));
-    let mut words: Vec<&str> = query
-        .split_whitespace()
-        .filter(|w| !w.eq_ignore_ascii_case(token) && !exclusive.is_some_and(|p| w.to_lowercase().starts_with(p)))
-        .collect();
-    if !on {
-        words.push(token);
-    }
-    words.join(" ")
-}
-
-/// The search token keys, for completion.
-const TOKEN_KEYS: [&str; 4] = ["type:", "app:", "in:", "is:"];
-/// Most completions shown at once.
-const MAX_SUGGESTIONS: usize = 8;
-
-/// Indices into `all` (search tokens) that complete the word being typed at the end of `query`:
-/// `type:u` offers `type:url`, and a bare `ty` offers every `type:` value. Nothing is offered
-/// when the query ends in whitespace or the word is already a complete token.
-pub fn suggestions(query: &str, all: &[String]) -> Vec<usize> {
-    if query.ends_with(char::is_whitespace) {
-        return Vec::new();
-    }
-    let Some(word) = query.split_whitespace().last().map(str::to_lowercase) else { return Vec::new() };
-    let prefix = if word.contains(':') {
-        word.clone()
-    } else if word.chars().count() >= 2 {
-        match TOKEN_KEYS.iter().find(|k| k.starts_with(word.as_str())) {
-            Some(k) => k.to_string(),
-            None => return Vec::new(),
-        }
-    } else {
-        return Vec::new();
-    };
-    (0..all.len()).filter(|&i| all[i].to_lowercase().starts_with(&prefix) && all[i].to_lowercase() != word).take(MAX_SUGGESTIONS).collect()
-}
-
-/// `query` with its last word replaced by `token`, ready for the next word.
-pub fn complete(query: &str, token: &str) -> String {
-    let head = query.trim_end().rsplit_once(char::is_whitespace).map_or("", |(h, _)| h);
-    if head.is_empty() { format!("{token} ") } else { format!("{head} {token} ") }
-}
-
 impl ClipFilter {
     pub fn matches(&self, e: &ClipEntry, now: u64) -> bool {
-        let p = Parsed::new(&self.query);
+        let p = crate::search::Parsed::new(&self.query);
         if p.ty.is_some_and(|t| !t.matches(e))
             || p.app.as_ref().is_some_and(|a| !e.source.app.to_lowercase().contains(a.as_str()))
             || e.time < p.period.since(now)
@@ -749,20 +659,6 @@ mod tests {
         u.time = t;
         let url = q("type:url");
         assert_eq!([&a, &b, &u].map(|e| url.matches(e, t)), [false, false, true]);
-        assert_eq!(toggle_token("foo", "type:url", Some("type:")), "foo type:url");
-        assert_eq!(toggle_token("foo type:url", "type:mail", Some("type:")), "foo type:mail");
-        assert_eq!(toggle_token("foo TYPE:URL", "type:url", Some("type:")), "foo");
-        assert_eq!(toggle_token("is:pin", "is:edited", None), "is:pin is:edited");
-        let all: Vec<String> = ["type:url", "type:mail", "app:chrome.exe", "in:today", "is:pin"].map(String::from).into();
-        assert_eq!(suggestions("foo ty", &all), [0, 1]);
-        assert_eq!(suggestions("type:u", &all), [0]);
-        assert_eq!(suggestions("type:url", &all), Vec::<usize>::new());
-        assert_eq!(suggestions("APP:", &all), [2]);
-        assert_eq!(suggestions("foo ", &all), Vec::<usize>::new());
-        assert_eq!(suggestions("t", &all), Vec::<usize>::new());
-        assert_eq!(suggestions("hello", &all), Vec::<usize>::new());
-        assert_eq!(complete("foo type:u", "type:url"), "foo type:url ");
-        assert_eq!(complete("ty", "type:url"), "type:url ");
     }
 
     #[test]
