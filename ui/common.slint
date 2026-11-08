@@ -132,8 +132,11 @@ export component NavScope inherits FocusScope {
     callback enter();
     // Tab: return true when it was used (otherwise it moves the focus as usual).
     callback tab() -> bool;
+    // Enter before the text field sees it: return true when it was used.
+    callback pre-enter() -> bool;
     capture-key-pressed(e) => {
         if e.text == Key.Tab && root.tab() { return accept; }
+        if e.text == Key.Return && root.pre-enter() { return accept; }
         if e.text == Key.UpArrow { root.nav(-1); return accept; }
         if e.text == Key.DownArrow { root.nav(1); return accept; }
         reject
