@@ -82,7 +82,7 @@ fn read_clip(clip: &mut arboard::Clipboard) -> Option<Read> {
     retry(|| clip.get_text()).map(Read::Text)
 }
 
-pub fn spawn_watcher(tx: Sender<ClipItem>, ctx: eframe::egui::Context) {
+pub fn spawn_watcher(tx: Sender<ClipItem>, wake: crate::platform::Waker) {
     let (wake_tx, wake_rx) = crossbeam_channel::bounded(1);
     let _ = WAKE.set(wake_tx);
     let idle = Duration::from_millis(if cfg!(windows) { 5000 } else { 400 });
@@ -118,7 +118,7 @@ pub fn spawn_watcher(tx: Sender<ClipItem>, ctx: eframe::egui::Context) {
                             if tx.send(item).is_err() {
                                 return;
                             }
-                            ctx.request_repaint();
+                            wake();
                         }
                     }
                 }

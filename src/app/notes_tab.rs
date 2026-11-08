@@ -1,132 +1,187 @@
-use super::widgets::{confirm_button, empty_state, list_heading, list_row, note_title, primary_button};
-use super::{Tab, VelqitApp};
+use super::text::{model_of, note_title, strings};
+use super::{State, with_state};
+use crate::model::{self, Period};
+use crate::{ListItem, MainWindow, Notes};
 use crate::clipboard;
-use crate::model::{self, Note, Period};
-use eframe::egui::{self, RichText};
+use slint::ComponentHandle;
 
-impl VelqitApp {
-    /// Note list on the left; the open note on the right.
-    pub(super) fn notes_tab(&mut self, ui: &mut egui::Ui) {
-        if self.data.notes.is_empty() {
-            let key = self.hotkey_for(Tab::Notes).unwrap_or("ホットキー");
-            let body = format!("{key} を押すと、どの画面からでもすぐ新しいメモを書き始められます。");
-            empty_state(ui, "メモはまだありません", &body);
-            ui.vertical_centered(|ui| {
-                ui.add_space(8.0);
-                if primary_button(ui, "＋ 新規メモ").clicked() {
-                    self.new_note();
-                }
-            });
-            return;
+pub fn setup(w: &MainWindow) {
+    let c = w.global::<Notes>();
+    c.set_period_options(strings(Period::ALL.map(Period::label)));
+    c.on_nav(|d| {
+        with_state(|s| {
+            let ids: Vec<u64> = s.note_rows.iter().flatten().copied().collect();
+            let Some(pos) = s.note_sel.and_then(|id| ids.iter().position(|&i| i == id)) else { return };
+            let pos = if d < 0 { pos.saturating_sub(1) } else { (pos + 1).min(ids.len() - 1) };
+            s.note_sel = Some(ids[pos]);
+            s.confirm_key += 1;
+            s.notes_refresh(true);
+        });
+    });
+    c.on_enter(|| {
+        with_state(State::focus_note_body);
+    });
+    c.on_row_clicked(|row| {
+        with_state(|s| {
+            if let Some(id) = s.note_rows.get(row as usize).copied().flatten() {
+                s.note_sel = Some(id);
+                s.confirm_key += 1;
+                s.notes_refresh(true);
+            }
+        });
+    });
+    c.on_search_edited(|| {
+        with_state(|s| s.notes_refresh(false));
+    });
+    c.on_period_changed(|i| {
+        with_state(|s| {
+            s.note_period = Period::ALL[(i.max(0) as usize).min(3)];
+            s.notes_refresh(false);
+        });
+    });
+    c.on_add(|| {
+        with_state(State::new_note);
+    });
+    c.on_title_edited(|| {
+        with_state(|s| s.note_edited());
+    });
+    c.on_body_edited(|| {
+        with_state(|s| s.note_edited());
+    });
+    c.on_open_window(|| {
+        with_state(|s| {
+            if let Some(id) = s.note_sel {
+                s.open_note_window(id);
+            }
+        });
+    });
+    c.on_toggle_pin(|| {
+        with_state(|s| {
+            if let Some(n) = s.note_sel.and_then(|id| s.data.notes.iter_mut().find(|n| n.id == id)) {
+                n.pinned = !n.pinned;
+                n.updated = model::now();
+                s.dirty = true;
+                s.notes_refresh(false);
+                s.sync_note_windows();
+            }
+        });
+    });
+    c.on_copy_body(|| {
+        with_state(|s| {
+            if let Some(n) = s.note_sel.and_then(|id| s.data.notes.iter().find(|n| n.id == id)) {
+                let _ = clipboard::set_text(&n.body);
+            }
+        });
+    });
+    c.on_delete_note(|| {
+        with_state(|s| {
+            if let Some(id) = s.note_sel {
+                s.delete_note(id);
+            }
+        });
+    });
+}
+
+impl State {
+    pub fn delete_note(&mut self, id: u64) {
+        self.data.notes.retain(|n| n.id != id);
+        if self.note_sel == Some(id) {
+            self.note_sel = None;
         }
+        self.dirty = true;
+        self.sync_note_windows();
+        if self.window.is_some() {
+            self.notes_refresh(true);
+        }
+    }
+
+    pub fn focus_note_body(&mut self) {
+        let c = self.win().global::<Notes>();
+        c.set_body_focus_token(c.get_body_focus_token() + 1);
+    }
+
+    fn note_edited(&mut self) {
+        let c = self.win().global::<Notes>();
+        let (title, body) = (c.get_title().to_string(), c.get_body().to_string());
+        let Some(n) = self.note_sel.and_then(|id| self.data.notes.iter_mut().find(|n| n.id == id)) else { return };
+        if n.title != title || n.body != body {
+            n.title = title;
+            n.body = body;
+            n.updated = model::now();
+            self.dirty = true;
+        }
+        self.notes_refresh(false);
+        self.sync_note_windows();
+    }
+
+    /// Rebuilds the list; with `load` also copies the open note into the editor fields.
+    pub fn notes_refresh(&mut self, load: bool) {
+        let expire = self.data.settings.note_expire_days;
+        let key = self.hotkey_for(super::Tab::Notes).unwrap_or("ホットキー").to_string();
+        let has_notes = !self.data.notes.is_empty();
         self.data.notes.sort_by(|a, b| b.pinned.cmp(&a.pinned).then(b.updated.cmp(&a.updated)));
         // Always have a note open, so the right side is never blank.
         if self.note_sel.is_none_or(|id| !self.data.notes.iter().any(|n| n.id == id)) {
             self.note_sel = self.data.notes.first().map(|n| n.id);
         }
-
-        let width = ui.available_width();
-        egui::Panel::left("note_list").resizable(true).default_size((width * 0.35).max(220.0)).show(ui, |ui| {
-            ui.add(egui::TextEdit::singleline(&mut self.search).hint_text("タイトル・本文で検索…").desired_width(f32::INFINITY));
-            ui.horizontal(|ui| {
-                if ui.button("＋ 新規").clicked() {
-                    self.search.clear();
-                    self.note_period = Period::All;
-                    self.new_note();
-                }
-                let period = &mut self.note_period;
-                egui::ComboBox::from_id_salt("note_period").selected_text(format!("更新: {}", period.label())).show_ui(ui, |ui| {
-                    for p in Period::ALL {
-                        ui.selectable_value(period, p, p.label());
-                    }
-                });
-            });
-            let expire = self.data.settings.note_expire_days;
-            if expire > 0 {
-                ui.label(RichText::new(format!("ピン留めなしは {expire} 日で自動削除")).small().weak());
+        let q = self.win().global::<Notes>().get_search().trim().to_lowercase();
+        let since = self.note_period.since(model::now());
+        let sel = self.note_sel;
+        let visible = |n: &&crate::model::Note| {
+            // Keep the open note listed even when it stops matching while being edited.
+            sel == Some(n.id) || (n.updated >= since && (q.is_empty() || n.title.to_lowercase().contains(&q) || n.body.to_lowercase().contains(&q)))
+        };
+        let notes: Vec<&crate::model::Note> = self.data.notes.iter().filter(visible).collect();
+        let any_pinned = notes.first().is_some_and(|n| n.pinned);
+        let header = |t: &str| ListItem { text: t.into(), meta: "".into(), star: -1, header: true };
+        let mut rows = Vec::new();
+        let mut map = Vec::new();
+        let mut sel_row = -1;
+        for (k, n) in notes.iter().enumerate() {
+            if any_pinned && k == 0 {
+                rows.push(header("ピン留め"));
+                map.push(None);
+            } else if any_pinned && !n.pinned && notes[k - 1].pinned {
+                rows.push(header("メモ"));
+                map.push(None);
             }
-            ui.separator();
-
-            let q = self.search.trim().to_lowercase();
-            let since = self.note_period.since(model::now());
-            let sel = self.note_sel;
-            let visible = |n: &&Note| {
-                // Keep the open note listed even when it stops matching while being edited.
-                sel == Some(n.id)
-                    || (n.updated >= since && (q.is_empty() || n.title.to_lowercase().contains(&q) || n.body.to_lowercase().contains(&q)))
-            };
-            let notes: Vec<&Note> = self.data.notes.iter().filter(visible).collect();
-            let any_pinned = notes.first().is_some_and(|n| n.pinned);
-            egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
-                if notes.is_empty() {
-                    ui.weak("一致するメモはありません。");
-                }
-                for (row, n) in notes.iter().enumerate() {
-                    if any_pinned && row == 0 {
-                        list_heading(ui, "ピン留め");
-                    } else if any_pinned && !n.pinned && notes[row - 1].pinned {
-                        list_heading(ui, "メモ");
-                    }
-                    if list_row(ui, sel == Some(n.id), note_title(n), &model::ago(n.updated)).clicked() {
-                        self.note_sel = Some(n.id);
-                        self.confirm_delete = false;
-                    }
-                }
-            });
-        });
-
-        egui::CentralPanel::default_margins().show(ui, |ui| self.note_detail(ui));
-    }
-
-    fn note_detail(&mut self, ui: &mut egui::Ui) {
-        let Some(idx) = self.note_sel.and_then(|id| self.data.notes.iter().position(|n| n.id == id)) else {
-            empty_state(ui, "メモが選ばれていません", "左の一覧から選ぶか、「＋ 新規」で書き始めてください。");
+            if sel == Some(n.id) {
+                sel_row = rows.len() as i32;
+            }
+            rows.push(ListItem { text: note_title(n).into(), meta: model::ago(n.updated).into(), star: -1, header: false });
+            map.push(Some(n.id));
+        }
+        self.note_rows = map;
+        let period_index = Period::ALL.iter().position(|&p| p == self.note_period).unwrap_or(0) as i32;
+        let current = self.note_sel.and_then(|id| self.data.notes.iter().find(|n| n.id == id));
+        let c = self.win().global::<Notes>();
+        c.set_rows(model_of(rows));
+        c.set_selected(sel_row);
+        c.set_period_index(period_index);
+        c.set_has_notes(has_notes);
+        c.set_empty_body(format!("{key} を押すと、どの画面からでもすぐ新しいメモを書き始められます。").into());
+        c.set_expire_note(if expire > 0 { format!("ピン留めなしは {expire} 日で自動削除") } else { String::new() }.into());
+        c.set_select_key(self.confirm_key);
+        let Some(n) = current else {
+            c.set_has_detail(false);
             return;
         };
-        let expire = self.data.settings.note_expire_days;
-        let mut delete = false;
-        let mut changed = false;
-        let n = &mut self.data.notes[idx];
-
-        let title = egui::TextEdit::singleline(&mut n.title)
-            .font(egui::TextStyle::Heading)
-            .hint_text("タイトル（空なら本文の1行目）")
-            .desired_width(f32::INFINITY);
-        changed |= ui.add(title).changed();
-        ui.horizontal(|ui| {
-            let pin = if n.pinned { "★ ピン留め中" } else { "☆ ピン留め" };
-            changed |= ui.toggle_value(&mut n.pinned, pin).on_hover_text("一覧の上に固定し、自動削除の対象から外す").changed();
-            if ui.button("本文をコピー").clicked() {
-                let _ = clipboard::set_text(&n.body);
-            }
-            ui.separator();
-            delete = confirm_button(ui, &mut self.confirm_delete, "削除", "本当に削除する");
-        });
         let mut meta = format!("作成 {} ・ 更新 {}（{}）", model::datetime(n.created), model::datetime(n.updated), model::ago(n.updated));
         if !n.source.is_empty() {
             meta.push_str(&format!(" ・ 由来: {}", n.source.describe()));
         }
-        ui.weak(meta);
-        if expire > 0 && !n.pinned {
-            let at = n.updated + expire as u64 * 86400;
-            ui.label(RichText::new(format!("このまま更新しないと {} に自動削除されます", model::datetime(at))).small().color(ui.visuals().warn_fg_color));
-        }
-        ui.separator();
-        egui::ScrollArea::vertical().show(ui, |ui| {
-            let body = ui.add_sized(ui.available_size(), egui::TextEdit::multiline(&mut n.body).hint_text("ここにメモを書く…"));
-            if std::mem::take(&mut self.focus_note) {
-                body.request_focus();
-            }
-            changed |= body.changed();
-        });
-        if changed {
-            n.updated = model::now();
-            self.dirty = true;
-        }
-        if delete {
-            self.data.notes.remove(idx);
-            self.note_sel = None;
-            self.dirty = true;
+        let warn = if expire > 0 && !n.pinned {
+            format!("このまま更新しないと {} に自動削除されます", model::datetime(n.updated + expire as u64 * 86400))
+        } else {
+            String::new()
+        };
+        c.set_has_detail(true);
+        c.set_pinned(n.pinned);
+        c.set_meta(meta.into());
+        c.set_expire_warn(warn.into());
+        if load {
+            c.set_title(n.title.as_str().into());
+            c.set_body(n.body.as_str().into());
         }
     }
 }

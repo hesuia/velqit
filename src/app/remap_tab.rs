@@ -1,9 +1,8 @@
-use super::VelqitApp;
-use super::widgets::{apply_bar, empty_state};
-use crate::keys;
+use super::text::{model_of};
+use super::{State, with_state};
 use crate::model::RemapRule;
-use crate::remap;
-use eframe::egui::{self, Color32, RichText};
+use crate::{Example, MainWindow, Remap, RemapRow, keys, remap};
+use slint::{ComponentHandle, Model};
 
 /// Ready-made rules, shown as templates the user can add with one click.
 const EXAMPLES: &[(&str, &str, &str)] = &[
@@ -14,136 +13,142 @@ const EXAMPLES: &[(&str, &str, &str)] = &[
     ("Insert", "Disabled", "Insert キーを無効にする"),
 ];
 
-impl VelqitApp {
-    pub(super) fn remap_tab(&mut self, ui: &mut egui::Ui) {
-        if let Some((row, is_to)) = self.capturing
-            && let Some(keys) = self.platform.poll_capture()
-        {
-            if let Some(r) = self.draft_remaps.get_mut(row) {
-                *(if is_to { &mut r.to } else { &mut r.from }) = keys::combo_from_keys(&keys);
+pub fn setup(w: &MainWindow) {
+    let c = w.global::<Remap>();
+    c.set_key_names(keys::KEYS.iter().map(|k| k.name).collect::<Vec<_>>().join(" ").into());
+    c.on_enabled_toggled(|i, on| {
+        with_state(|s| {
+            if let Some(r) = s.draft_remaps.get_mut(i as usize) {
+                r.enabled = on;
             }
-            self.capturing = None;
+            s.remap_refresh();
+        });
+    });
+    c.on_from_edited(|i, t| {
+        with_state(|s| {
+            if let Some(r) = s.draft_remaps.get_mut(i as usize) {
+                r.from = t.to_string();
+            }
+            s.remap_update_row(i as usize);
+        });
+    });
+    c.on_to_edited(|i, t| {
+        with_state(|s| {
+            if let Some(r) = s.draft_remaps.get_mut(i as usize) {
+                r.to = t.to_string();
+            }
+            s.remap_update_row(i as usize);
+        });
+    });
+    c.on_capture(|i, is_to| {
+        with_state(|s| {
+            s.stop_capture();
+            s.capturing = Some((i as usize, is_to));
+            s.platform.start_capture();
+            s.remap_refresh();
+        });
+    });
+    c.on_cancel_capture(|| {
+        with_state(|s| {
+            s.stop_capture();
+            s.remap_refresh();
+        });
+    });
+    c.on_remove(|i| {
+        with_state(|s| {
+            s.stop_capture();
+            if (i as usize) < s.draft_remaps.len() {
+                s.draft_remaps.remove(i as usize);
+            }
+            s.remap_refresh();
+        });
+    });
+    c.on_add(|| {
+        with_state(|s| {
+            s.draft_remaps.push(RemapRule { enabled: true, from: String::new(), to: String::new() });
+            s.remap_refresh();
+        });
+    });
+    c.on_add_example(|i| {
+        with_state(|s| {
+            if let Some(&(from, to, _)) = EXAMPLES.get(i as usize) {
+                s.draft_remaps.push(RemapRule { enabled: true, from: from.into(), to: to.into() });
+                s.remap_refresh();
+            }
+        });
+    });
+    c.on_apply(|| {
+        with_state(|s| {
+            s.stop_capture();
+            s.data.settings.remaps = s.draft_remaps.clone();
+            s.apply_settings();
+        });
+    });
+    c.on_revert(|| {
+        with_state(|s| {
+            s.stop_capture();
+            s.draft_remaps = s.data.settings.remaps.clone();
+            s.remap_refresh();
+        });
+    });
+}
+
+fn row_of(i: usize, r: &RemapRule, capturing: Option<(usize, bool)>) -> RemapRow {
+    let (status, kind) = match remap::validate(r) {
+        Err(e) => (e, 1),
+        Ok(()) if !r.enabled => ("無効".to_string(), 2),
+        Ok(()) => ("OK".to_string(), 0),
+    };
+    let cap = match capturing {
+        Some((row, is_to)) if row == i => 1 + is_to as i32,
+        _ => 0,
+    };
+    RemapRow { enabled: r.enabled, from: r.from.as_str().into(), to: r.to.as_str().into(), status: status.into(), status_kind: kind, capturing: cap }
+}
+
+impl State {
+    /// Takes the recorded keys once the user has released them.
+    pub fn remap_poll_capture(&mut self) {
+        let Some((row, is_to)) = self.capturing else { return };
+        let Some(recorded) = self.platform.poll_capture() else { return };
+        if let Some(r) = self.draft_remaps.get_mut(row) {
+            *(if is_to { &mut r.to } else { &mut r.from }) = keys::combo_from_keys(&recorded);
         }
-
-        // Applying is the last step, so it stays visible at the bottom however long the table gets.
-        egui::Panel::bottom("remap_apply").show(ui, |ui| {
-            ui.add_space(4.0);
-            let changed = self.draft_remaps != self.data.settings.remaps;
-            let (apply, revert) = apply_bar(ui, changed);
-            if apply {
-                self.stop_capture();
-                self.data.settings.remaps = self.draft_remaps.clone();
-                self.apply_settings();
-            }
-            if revert {
-                self.stop_capture();
-                self.draft_remaps = self.data.settings.remaps.clone();
-            }
-            ui.weak("管理者として動いているアプリには、velqit も管理者として起動しないと効きません。");
-        });
-
-        egui::CentralPanel::default_margins().show(ui, |ui| {
-            egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
-                ui.label("左のキーを押すと、代わりに右のキーが送られます。");
-                ui.add_space(4.0);
-                if self.draft_remaps.is_empty() {
-                    ui.allocate_ui(egui::vec2(ui.available_width(), 80.0), |ui| {
-                        empty_state(ui, "ルールはまだありません", "下の例から追加するか、「＋ ルールを追加」で作れます。");
-                    });
-                } else {
-                    self.remap_table(ui);
-                }
-                ui.add_space(4.0);
-                if ui.button("＋ ルールを追加").clicked() {
-                    self.draft_remaps.push(RemapRule { enabled: true, from: String::new(), to: String::new() });
-                }
-                ui.add_space(8.0);
-                self.remap_examples(ui);
-                ui.collapsing("使えるキー名", |ui| {
-                    ui.horizontal_wrapped(|ui| {
-                        ui.weak("修飾キー: Ctrl Alt Shift Win ／ 無効化: Disabled ／ キー:");
-                        for k in keys::KEYS {
-                            ui.monospace(k.name);
-                        }
-                        ui.weak("／ 一覧にないキーは 0x1D のようにコードで指定");
-                    });
-                });
-            });
-        });
-    }
-
-    fn remap_table(&mut self, ui: &mut egui::Ui) {
-        let mut remove = None;
-        let mut capture = None;
-        let capturing = self.capturing;
-        egui::Grid::new("remaps").striped(true).num_columns(5).spacing([8.0, 6.0]).show(ui, |ui| {
-            ui.weak("有効");
-            ui.weak("押すキー");
-            ui.label("");
-            ui.weak("送られるキー");
-            ui.weak("状態");
-            ui.end_row();
-            for (i, r) in self.draft_remaps.iter_mut().enumerate() {
-                ui.checkbox(&mut r.enabled, "");
-                for (is_to, value) in [(false, &mut r.from), (true, &mut r.to)] {
-                    ui.horizontal(|ui| {
-                        if capturing == Some((i, is_to)) {
-                            ui.add_sized([150.0, 20.0], egui::Label::new(RichText::new("キーを押してください…").strong()));
-                            if ui.small_button("中止").clicked() {
-                                capture = Some(None);
-                            }
-                        } else {
-                            let hint = if is_to { "Left / Ctrl+Left" } else { "Henkan+H" };
-                            ui.add(egui::TextEdit::singleline(value).hint_text(hint).desired_width(150.0));
-                            if ui.small_button("記録").on_hover_text("実際にキーを押して入力する").clicked() {
-                                capture = Some(Some((i, is_to)));
-                            }
-                        }
-                    });
-                    if !is_to {
-                        ui.label("→");
-                    }
-                }
-                ui.horizontal(|ui| {
-                    match remap::validate(r) {
-                        Err(e) => ui.colored_label(ui.visuals().error_fg_color, e),
-                        Ok(()) if !r.enabled => ui.weak("無効"),
-                        Ok(()) => ui.colored_label(Color32::from_rgb(80, 180, 100), "OK"),
-                    };
-                    if ui.small_button("×").on_hover_text("このルールを削除").clicked() {
-                        remove = Some(i);
-                    }
-                });
-                ui.end_row();
-            }
-        });
-        match capture {
-            Some(Some(target)) => {
-                self.capturing = Some(target);
-                self.platform.start_capture();
-            }
-            Some(None) => self.stop_capture(),
-            None => {}
-        }
-        if let Some(i) = remove {
-            self.draft_remaps.remove(i);
-            self.stop_capture();
+        self.capturing = None;
+        if self.window.is_some() {
+            self.remap_refresh();
         }
     }
 
-    fn remap_examples(&mut self, ui: &mut egui::Ui) {
-        egui::CollapsingHeader::new("例から追加").default_open(self.draft_remaps.is_empty()).show(ui, |ui| {
-            egui::Grid::new("remap_examples").num_columns(3).spacing([12.0, 4.0]).show(ui, |ui| {
-                for &(from, to, what) in EXAMPLES {
-                    let exists = self.draft_remaps.iter().any(|r| r.from == from);
-                    if ui.add_enabled(!exists, egui::Button::new("追加")).clicked() {
-                        self.draft_remaps.push(RemapRule { enabled: true, from: from.into(), to: to.into() });
-                    }
-                    ui.monospace(format!("{from} → {to}"));
-                    ui.weak(what);
-                    ui.end_row();
-                }
-            });
-        });
+    /// Updates one row's status without rebuilding the list, so typing keeps its focus.
+    fn remap_update_row(&mut self, i: usize) {
+        let Some(r) = self.draft_remaps.get(i) else { return };
+        let row = row_of(i, r, self.capturing);
+        let c = self.win().global::<Remap>();
+        if let Some(m) = c.get_rows().as_any().downcast_ref::<slint::VecModel<RemapRow>>() {
+            m.set_row_data(i, row);
+        }
+        c.set_changed(self.draft_remaps != self.data.settings.remaps);
+    }
+
+    pub fn remap_refresh(&mut self) {
+        let rows: Vec<RemapRow> = self.draft_remaps.iter().enumerate().map(|(i, r)| row_of(i, r, self.capturing)).collect();
+        let examples: Vec<Example> = EXAMPLES
+            .iter()
+            .map(|&(from, to, what)| Example {
+                from: from.into(),
+                to: to.into(),
+                what: what.into(),
+                exists: self.draft_remaps.iter().any(|r| r.from == from),
+            })
+            .collect();
+        let changed = self.draft_remaps != self.data.settings.remaps;
+        let c = self.win().global::<Remap>();
+        if !c.get_examples_open() && self.draft_remaps.is_empty() {
+            c.set_examples_open(true);
+        }
+        c.set_rows(model_of(rows));
+        c.set_examples(model_of(examples));
+        c.set_changed(changed);
     }
 }

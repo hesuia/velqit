@@ -1,0 +1,123 @@
+import { LineEdit, CheckBox, ScrollView, Palette } from "std-widgets.slint";
+import { Btn, Dim, Title, EmptyState, ApplyBar } from "common.slint";
+
+export struct RemapRow {
+    enabled: bool,
+    from: string,
+    to: string,
+    status: string,
+    // 0 ok, 1 error, 2 disabled
+    status-kind: int,
+    // 0 none, 1 recording "from", 2 recording "to"
+    capturing: int,
+}
+
+export struct Example { from: string, to: string, what: string, exists: bool }
+
+export global Remap {
+    in property <[RemapRow]> rows;
+    in property <[Example]> examples;
+    in property <bool> changed;
+    in property <string> key-names;
+    in-out property <bool> examples-open;
+    in-out property <bool> keys-open;
+    callback enabled-toggled(int, bool);
+    callback from-edited(int, string);
+    callback to-edited(int, string);
+    callback capture(int, bool);
+    callback cancel-capture();
+    callback remove(int);
+    callback add();
+    callback add-example(int);
+    callback apply();
+    callback revert();
+}
+
+export component RemapTab inherits VerticalLayout {
+    padding: 8px;
+    spacing: 8px;
+    ScrollView {
+        vertical-stretch: 1;
+        VerticalLayout {
+            spacing: 8px;
+            alignment: start;
+            Text { text: "左のキーを押すと、代わりに右のキーが送られます。"; }
+            if Remap.rows.length == 0: EmptyState {
+                title: "ルールはまだありません";
+                body: "下の例から追加するか、「＋ ルールを追加」で作れます。";
+                height: 80px;
+            }
+            if Remap.rows.length > 0: VerticalLayout {
+                spacing: 6px;
+                HorizontalLayout {
+                    spacing: 8px;
+                    Dim { text: "有効"; width: 40px; }
+                    Dim { text: "押すキー"; width: 250px; }
+                    Dim { text: ""; width: 20px; }
+                    Dim { text: "送られるキー"; width: 250px; }
+                    Dim { text: "状態"; width: 160px; }
+                }
+                for r[i] in Remap.rows: HorizontalLayout {
+                    spacing: 8px;
+                    CheckBox { width: 40px; checked: r.enabled; toggled => { Remap.enabled-toggled(i, self.checked); } }
+                    if r.capturing == 1: HorizontalLayout {
+                        width: 250px;
+                        spacing: 4px;
+                        Text { text: "キーを押してください…"; font-weight: 700; vertical-alignment: center; horizontal-stretch: 1; }
+                        Btn { text: "中止"; width: 64px; clicked => { Remap.cancel-capture(); } }
+                    }
+                    if r.capturing != 1: HorizontalLayout {
+                        width: 250px;
+                        spacing: 4px;
+                        LineEdit { min-width: 0px; text: r.from; placeholder-text: "Henkan+H"; edited(t) => { Remap.from-edited(i, t); } }
+                        Btn { text: "記録"; width: 64px; clicked => { Remap.capture(i, false); } }
+                    }
+                    Text { text: "→"; width: 20px; vertical-alignment: center; horizontal-alignment: center; }
+                    if r.capturing == 2: HorizontalLayout {
+                        width: 250px;
+                        spacing: 4px;
+                        Text { text: "キーを押してください…"; font-weight: 700; vertical-alignment: center; horizontal-stretch: 1; }
+                        Btn { text: "中止"; width: 64px; clicked => { Remap.cancel-capture(); } }
+                    }
+                    if r.capturing != 2: HorizontalLayout {
+                        width: 250px;
+                        spacing: 4px;
+                        LineEdit { min-width: 0px; text: r.to; placeholder-text: "Left / Ctrl+Left"; edited(t) => { Remap.to-edited(i, t); } }
+                        Btn { text: "記録"; width: 64px; clicked => { Remap.capture(i, true); } }
+                    }
+                    Text {
+                        text: r.status;
+                        color: r.status-kind == 1 ? #e06c68 : (r.status-kind == 0 ? #50b464 : Palette.foreground.with-alpha(0.6));
+                        vertical-alignment: center;
+                        overflow: elide;
+                        width: 160px;
+                    }
+                    Btn { text: "×"; width: 40px; clicked => { Remap.remove(i); } }
+                }
+            }
+            HorizontalLayout {
+                alignment: start;
+                Btn { text: "＋ ルールを追加"; clicked => { Remap.add(); } }
+            }
+            Rectangle { height: 4px; }
+            Btn { text: Remap.examples-open ? "▼ 例から追加" : "▶ 例から追加"; clicked => { Remap.examples-open = !Remap.examples-open; } }
+            if Remap.examples-open: VerticalLayout {
+                spacing: 4px;
+                for e[i] in Remap.examples: HorizontalLayout {
+                    spacing: 12px;
+                    Btn { text: "追加"; enabled: !e.exists; clicked => { Remap.add-example(i); } }
+                    Text { text: e.from + " → " + e.to; font-family: "Consolas"; vertical-alignment: center; width: 220px; }
+                    Dim { text: e.what; vertical-alignment: center; }
+                }
+            }
+            Btn { text: Remap.keys-open ? "▼ 使えるキー名" : "▶ 使えるキー名"; clicked => { Remap.keys-open = !Remap.keys-open; } }
+            if Remap.keys-open: VerticalLayout {
+                Dim { text: "修飾キー: Ctrl Alt Shift Win ／ 無効化: Disabled ／ 一覧にないキーは 0x1D のようにコードで指定"; }
+                Text { text: Remap.key-names; font-family: "Consolas"; font-size: 12px; wrap: word-wrap; }
+            }
+        }
+    }
+    Rectangle { height: 1px; background: Palette.border; }
+    ApplyBar { changed: Remap.changed; apply => { Remap.apply(); } revert => { Remap.revert(); } }
+    Dim { text: "管理者として動いているアプリには、velqit も管理者として起動しないと効きません。"; }
+}

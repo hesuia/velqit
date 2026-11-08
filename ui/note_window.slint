@@ -1,0 +1,118 @@
+import { Button, LineEdit, TextEdit, ScrollView, Palette } from "std-widgets.slint";
+import { Dim, Chip, ConfirmButton } from "common.slint";
+
+// One block of a rendered Markdown preview (built in Rust, see markdown.rs).
+export struct MdBlock {
+    // 0 paragraph, 1 heading, 2 code, 3 quote, 4 list item, 5 rule, 6 spacer
+    kind: int,
+    size: length,
+    text: styled-text,
+    plain: string,
+    mark: string,
+    indent: length,
+}
+
+component Preview inherits ScrollView {
+    in property <[MdBlock]> blocks;
+    VerticalLayout {
+        padding: 8px;
+        spacing: 4px;
+        alignment: start;
+        for b in root.blocks: VerticalLayout {
+            if b.kind == 6: Rectangle { height: 6px; }
+            if b.kind == 5: Rectangle { height: 1px; background: Palette.border; }
+            if b.kind == 2: Rectangle {
+                background: Palette.alternate-background;
+                border-radius: 4px;
+                border-width: 1px;
+                border-color: Palette.border;
+                VerticalLayout {
+                    padding: 8px;
+                    Text { text: b.plain; font-family: "Consolas"; wrap: word-wrap; }
+                }
+            }
+            if b.kind == 3: HorizontalLayout {
+                spacing: 8px;
+                Rectangle { width: 3px; background: Palette.foreground.with-alpha(0.5); }
+                StyledText { text: b.text; default-font-size: 14px; default-color: Palette.foreground; }
+            }
+            if b.kind == 4: HorizontalLayout {
+                spacing: 6px;
+                padding-left: b.indent;
+                Text { text: b.mark; width: 24px; horizontal-alignment: right; vertical-alignment: top; }
+                StyledText { text: b.text; default-font-size: 14px; default-color: Palette.foreground; }
+            }
+            if b.kind == 0 || b.kind == 1: VerticalLayout {
+                StyledText { text: b.text; default-font-size: b.size; default-color: Palette.foreground; }
+                if b.kind == 1 && b.size >= 19px: Rectangle { height: 1px; background: Palette.border; }
+            }
+        }
+    }
+}
+
+export component NoteWindow inherits Window {
+    in property <string> window-title;
+    in-out property <string> note-title;
+    in-out property <string> body;
+    in property <bool> pinned;
+    // 0 edit, 1 split, 2 preview
+    in-out property <int> mode: 1;
+    in-out property <bool> on-top: true;
+    in property <[MdBlock]> blocks;
+    callback title-edited();
+    callback body-edited();
+    callback toggle-pin();
+    callback copy-body();
+    callback delete-note();
+    public function focus-body() { body-edit.focus(); }
+
+    title: root.window-title;
+    default-font-family: "Yu Gothic UI";
+    always-on-top: root.on-top;
+    preferred-width: 860px;
+    preferred-height: 560px;
+    min-width: 360px;
+    min-height: 240px;
+    background: Palette.background;
+
+    VerticalLayout {
+        padding: 8px;
+        spacing: 8px;
+        LineEdit {
+            text <=> root.note-title;
+            placeholder-text: "タイトル（空なら本文の1行目）";
+            font-size: 16px;
+            edited => { root.title-edited(); }
+        }
+        HorizontalLayout {
+            spacing: 6px;
+            Chip { text: "編集"; checked: root.mode == 0; clicked => { root.mode = 0; } }
+            Chip { text: "分割"; checked: root.mode == 1; clicked => { root.mode = 1; } }
+            Chip { text: "プレビュー"; checked: root.mode == 2; clicked => { root.mode = 2; } }
+            Rectangle { width: 8px; }
+            Chip { text: root.pinned ? "★ ピン留め中" : "☆ ピン留め"; checked: root.pinned; clicked => { root.toggle-pin(); } }
+            Chip { text: "最前面"; checked: root.on-top; clicked => { root.on-top = !root.on-top; } }
+            Button { text: "本文をコピー"; clicked => { root.copy-body(); } }
+            Rectangle { horizontal-stretch: 1; }
+            ConfirmButton { text: "削除"; confirmed => { root.delete-note(); } }
+        }
+        HorizontalLayout {
+            spacing: 8px;
+            vertical-stretch: 1;
+            body-edit := TextEdit {
+                visible: root.mode != 2;
+                max-width: root.mode == 2 ? 0px : 100000px;
+                horizontal-stretch: 1;
+                text <=> root.body;
+                placeholder-text: "Markdownでメモを書く…";
+                edited => { root.body-edited(); }
+            }
+            Preview {
+                visible: root.mode != 0;
+                max-width: root.mode == 0 ? 0px : 100000px;
+                blocks: root.blocks;
+                horizontal-stretch: 1;
+            }
+        }
+    }
+}

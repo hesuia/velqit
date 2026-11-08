@@ -1,0 +1,117 @@
+import { LineEdit, ComboBox, TextEdit, Palette } from "std-widgets.slint";
+import { Btn, Shell, ListItem, NavScope, Dim, Title, ConfirmButton, Chip, EmptyState, ItemList } from "common.slint";
+
+export global Notes {
+    in property <[ListItem]> rows;
+    in-out property <int> selected: -1;
+    in-out property <string> search;
+    in property <[string]> period-options: ["全期間", "今日", "7日以内", "30日以内"];
+    in property <int> period-index;
+    in property <string> expire-note;
+    in property <string> empty-body;
+    in property <bool> has-notes;
+    in property <bool> has-detail;
+    in-out property <string> title;
+    in-out property <string> body;
+    in property <bool> pinned;
+    in property <string> meta;
+    in property <string> expire-warn;
+    in property <int> select-key;
+    in property <int> body-focus-token;
+
+    callback nav(int);
+    callback enter();
+    callback row-clicked(int);
+    callback search-edited();
+    callback period-changed(int);
+    callback add();
+    callback title-edited();
+    callback body-edited();
+    callback open-window();
+    callback toggle-pin();
+    callback copy-body();
+    callback delete-note();
+}
+
+export component NotesTab inherits HorizontalLayout {
+    spacing: 12px;
+    padding: 8px;
+    if !Notes.has-notes: EmptyState {
+        title: "メモはまだありません";
+        body: Notes.empty-body;
+        Btn { text: "＋ 新規メモ"; primary: true; clicked => { Notes.add(); } }
+    }
+    if Notes.has-notes: NavScope {
+        width: (root.width - 40px) * 0.38;
+        in property <int> token: Shell.focus-token;
+        changed token => { search.focus(); }
+        in property <int> find: Shell.find-token;
+        changed find => { search.focus(); }
+        init => { search.focus(); }
+        nav(d) => { Notes.nav(d); }
+        enter => { Notes.enter(); }
+        VerticalLayout {
+        spacing: 6px;
+        search := LineEdit {
+            placeholder-text: "タイトル・本文で検索…";
+            text <=> Notes.search;
+            edited => { Notes.search-edited(); }
+        }
+        HorizontalLayout {
+            spacing: 6px;
+            Btn { text: "＋ 新規"; clicked => { Notes.add(); } }
+            ComboBox {
+                model: Notes.period-options;
+                current-index: Notes.period-index;
+                selected => { Notes.period-changed(self.current-index); }
+            }
+        }
+        if Notes.expire-note != "": Dim { text: Notes.expire-note; }
+        Rectangle { height: 1px; background: Palette.border; }
+        if Notes.rows.length == 0: Dim { text: "一致するメモはありません。"; vertical-stretch: 1; }
+        if Notes.rows.length > 0: ItemList {
+            model: Notes.rows;
+            selected: Notes.selected;
+            vertical-stretch: 1;
+            clicked(i) => { search.focus(); Notes.row-clicked(i); }
+        }
+        }
+    }
+    if Notes.has-notes: VerticalLayout {
+        spacing: 8px;
+        horizontal-stretch: 1;
+        min-width: 0px;
+        preferred-width: 0px;
+        if !Notes.has-detail: EmptyState {
+            title: "メモが選ばれていません";
+            body: "左の一覧から選ぶか、「＋ 新規」で書き始めてください。";
+        }
+        if Notes.has-detail: VerticalLayout {
+            spacing: 8px;
+            LineEdit {
+                text <=> Notes.title;
+                placeholder-text: "タイトル（空なら本文の1行目）";
+                font-size: 16px;
+                edited => { Notes.title-edited(); }
+            }
+            HorizontalLayout {
+                spacing: 6px;
+                Btn { text: "別ウィンドウで開く"; primary: true; clicked => { Notes.open-window(); } }
+                Chip { text: Notes.pinned ? "★ ピン留め中" : "☆ ピン留め"; checked: Notes.pinned; clicked => { Notes.toggle-pin(); } }
+                Btn { text: "本文をコピー"; clicked => { Notes.copy-body(); } }
+                Rectangle { horizontal-stretch: 1; }
+                ConfirmButton { text: "削除"; key: Notes.select-key; confirmed => { Notes.delete-note(); } }
+            }
+            Dim { text: Notes.meta; }
+            if Notes.expire-warn != "": Text { text: Notes.expire-warn; font-size: 12px; color: #e0a030; wrap: word-wrap; }
+            body-edit := TextEdit {
+                text <=> Notes.body;
+                placeholder-text: "ここにメモを書く…";
+                vertical-stretch: 1;
+                edited => { Notes.body-edited(); }
+                property <int> token: Notes.body-focus-token;
+                changed token => { self.focus(); }
+            }
+        }
+    }
+}

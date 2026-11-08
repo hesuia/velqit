@@ -4,10 +4,9 @@ version = "0.1.0"
 edition = "2024"
 
 [dependencies]
-eframe = { version = "0.37", default-features = false, features = ["default_fonts", "glow", "x11"] }
+# Software renderer only (CPU drawing, ~7MB resident). Run scripts/apply-slint-patch.sh once after cloning.
+slint = { version = "1.18.1", default-features = false, features = ["std", "compat-1-2", "backend-winit", "renderer-software"] }
 arboard = "3.7"
-# Same version egui uses; reads the font metrics egui lays text out with.
-skrifa = "0.44"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 directories = "6"
@@ -28,6 +27,13 @@ windows = { version = "0.62", features = [
     "Win32_Security",
     "Win32_System_Registry",
 ] }
+
+[build-dependencies]
+slint-build = "1.18.1"
+
+# IME preedit drawing fix (see patches/ and docs/slint-migration/HANDOFF.md).
+[patch.crates-io]
+i-slint-core = { path = "vendor/i-slint-core" }
 
 [profile.release]
 lto = true

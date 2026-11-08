@@ -1,224 +1,262 @@
-//! The window. Each tab lives in its own module; this file holds the shared state,
-//! actions used by several tabs, and the frame around them (tab bar, hint/status bar).
+//! The Slint side: owns the shared data, creates windows lazily and reacts to platform events.
+//!
+//! No window exists until the first hotkey / tray action (or startup without `--hidden`),
+//! which keeps the resident memory of a hidden tray app small. Each tab has its own module with
+//! a `setup` (registers the Slint callbacks once) and a `refresh` (pushes data into the UI).
+//! All UI state lives in `State`, reached through the thread-local `STATE`.
 
 mod clipboard_tab;
 mod data_tab;
+mod markdown;
+mod note_window;
 mod notes_tab;
 mod remap_tab;
 mod settings_tab;
 mod snippets_tab;
-mod widgets;
+mod text;
 
 use crate::clipboard::{self, ClipItem};
 use crate::model::{self, ClipEntry, ClipFilter, ClipKind, Data, Hotkeys, Note, Period, RemapRule, Source, VELQIT};
-use crate::platform::{self, Event, HotkeyAction, Platform};
+use crate::platform::{self, Event, HotkeyAction, Platform, Waker};
+use crate::{Hint, MainWindow, Shell};
 use crossbeam_channel::Receiver;
-use eframe::egui::{self, Align, Key, Layout, RichText, ViewportCommand};
+use slint::{ComponentHandle, Timer, TimerMode};
 use snippets_tab::SnippetSort;
+use std::cell::RefCell;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
-use widgets::key_hints;
 
-#[derive(Clone, Copy, PartialEq)]
-enum Tab {
-    Clipboard,
-    Snippets,
-    Notes,
-    Remap,
-    Data,
-    Settings,
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Tab {
+    Clipboard = 0,
+    Snippets = 1,
+    Notes = 2,
+    Remap = 3,
+    Data = 4,
+    Settings = 5,
 }
 
 impl Tab {
-    fn label(self) -> &'static str {
-        match self {
-            Tab::Clipboard => "クリップボード",
-            Tab::Snippets => "スニペット",
-            Tab::Notes => "メモ",
-            Tab::Remap => "キーリマップ",
-            Tab::Data => "データ",
-            Tab::Settings => "設定",
+    fn from_index(i: i32) -> Tab {
+        match i {
+            0 => Tab::Clipboard,
+            1 => Tab::Snippets,
+            2 => Tab::Notes,
+            3 => Tab::Remap,
+            4 => Tab::Data,
+            _ => Tab::Settings,
         }
     }
 }
 
-/// A history entry being edited, identified by its text when editing started.
-struct ClipEdit {
-    kind: ClipKind,
-    before: String,
-    buf: String,
-}
-
-pub struct VelqitApp {
+pub struct State {
     data: Data,
     dirty: bool,
-    last_save: Instant,
-    last_expire: Instant,
+    platform: Platform,
     clip_rx: Receiver<ClipItem>,
     ev_rx: Receiver<Event>,
-    platform: Platform,
-
-    tab: Tab,
-    search: String,
-    selected: usize,
-    focus_search: bool,
-    clip_filter: ClipFilter,
-    show_detail: bool,
-    clip_edit: Option<ClipEdit>,
-    /// A delete button in the current tab was clicked once and waits for confirmation.
-    confirm_delete: bool,
-    /// What velqit itself last put on the clipboard, so the watcher's echo is not counted again.
-    self_set: Option<(ClipKind, String)>,
-    snippet_sort: SnippetSort,
-    note_period: Period,
-    snippet_sel: Option<usize>,
-    note_sel: Option<u64>,
-    focus_note: bool,
-
-    /// Hotkeys and remaps being edited; applied with an explicit button.
-    draft_hotkeys: Hotkeys,
-    draft_remaps: Vec<RemapRule>,
-    /// Remap field being recorded: (row, is "to" field).
-    capturing: Option<(usize, bool)>,
-    autostart: bool,
-    excl_input: String,
-    export_path: String,
-    import_path: String,
-    confirm_replace: bool,
+    window: Option<MainWindow>,
+    last_expire: Instant,
     errors: Vec<String>,
     status: String,
-    quitting: bool,
+    tab: Tab,
+    /// What velqit itself last put on the clipboard, so the watcher's echo is not counted again.
+    self_set: Option<(ClipKind, String)>,
+
+    // clipboard tab
+    clip_filter: ClipFilter,
+    /// History indices shown, in order, and the cursor into that list.
+    clip_items: Vec<usize>,
+    clip_rows: Vec<Option<usize>>,
+    clip_sel: usize,
+    clip_edit: Option<(ClipKind, String)>,
+    // snippets tab
+    snip_sort: SnippetSort,
+    snip_items: Vec<usize>,
+    snip_sel: Option<usize>,
+    // notes tab
+    note_period: Period,
+    note_sel: Option<u64>,
+    note_rows: Vec<Option<u64>>,
+    note_wins: Vec<note_window::NoteWin>,
+    // remap tab
+    draft_remaps: Vec<RemapRule>,
+    capturing: Option<(usize, bool)>,
+    // settings tab
+    draft_hotkeys: Hotkeys,
+    // bumped to disarm "really?" buttons
+    confirm_key: i32,
+    focus_token: i32,
 }
 
-impl VelqitApp {
-    pub fn new(ctx: &egui::Context, data: Data, clip_rx: Receiver<ClipItem>, ev_rx: Receiver<Event>, platform: Platform) -> Self {
-        let errors = platform.apply(&data.settings);
-        let mut app = Self {
-            draft_hotkeys: data.settings.hotkeys.clone(),
-            draft_remaps: data.settings.remaps.clone(),
-            capturing: None,
-            data,
-            dirty: false,
-            last_save: Instant::now(),
-            last_expire: Instant::now(),
-            clip_rx,
-            ev_rx,
-            platform,
-            tab: Tab::Clipboard,
-            search: String::new(),
-            selected: 0,
-            focus_search: true,
-            clip_filter: ClipFilter::default(),
-            show_detail: true,
-            clip_edit: None,
-            confirm_delete: false,
-            self_set: None,
-            snippet_sort: SnippetSort::Name,
-            note_period: Period::All,
-            snippet_sel: None,
-            note_sel: None,
-            focus_note: false,
-            autostart: platform::autostart_enabled(),
-            excl_input: String::new(),
-            export_path: Data::export_dir().join("velqit-export.json").display().to_string(),
-            import_path: Data::export_dir().join("velqit-export.json").display().to_string(),
-            confirm_replace: false,
-            errors,
-            status: String::new(),
-            quitting: false,
-        };
-        clipboard::configure(&app.data.settings);
-        app.dirty |= app.data.expire_notes();
-        app.auto_backup();
-        ctx.request_repaint();
-        app
-    }
+thread_local! {
+    static STATE: RefCell<Option<State>> = const { RefCell::new(None) };
+    static TIMER: RefCell<Option<Timer>> = const { RefCell::new(None) };
+}
 
-    fn show(&mut self, ctx: &egui::Context, tab: Tab) {
-        self.go(tab);
-        // A hotkey should always show the newest items.
-        self.clip_filter = ClipFilter::default();
-        ctx.send_viewport_cmd(ViewportCommand::Visible(true));
-        ctx.send_viewport_cmd(ViewportCommand::Minimized(false));
-        ctx.send_viewport_cmd(ViewportCommand::Focus);
-    }
+/// Runs `f` on the state. Returns `None` if the state is not ready or already borrowed
+/// (a Slint callback fired synchronously from inside another state update).
+pub fn with_state<R>(f: impl FnOnce(&mut State) -> R) -> Option<R> {
+    STATE.with(|s| s.try_borrow_mut().ok().and_then(|mut s| s.as_mut().map(f)))
+}
 
-    /// Switches tabs inside the window.
-    fn go(&mut self, tab: Tab) {
-        self.stop_capture();
-        self.tab = tab;
-        self.search.clear();
-        self.selected = 0;
-        self.focus_search = true;
-        self.clip_edit = None;
-        self.confirm_delete = false;
-        self.confirm_replace = false;
-    }
+/// Runs the event loop until the user quits from the tray.
+pub fn run(data: Data, start_hidden: bool, tab: i32) {
+    // The platform code needs the event loop to exist (it removes winit's raw-input
+    // registration), so everything else starts from inside the loop.
+    Timer::single_shot(Duration::ZERO, move || start(data, start_hidden, tab));
+    slint::run_event_loop_until_quit().expect("event loop");
+    with_state(|s| {
+        s.save();
+        s.platform.shutdown();
+    });
+}
 
-    fn hide(&mut self, ctx: &egui::Context) {
-        self.stop_capture();
-        ctx.send_viewport_cmd(ViewportCommand::Visible(false));
+fn start(data: Data, start_hidden: bool, tab: i32) {
+    let (clip_tx, clip_rx) = crossbeam_channel::unbounded();
+    let (ev_tx, ev_rx) = crossbeam_channel::unbounded();
+    // Background threads queue work, then ask the UI thread to drain it.
+    let wake: Waker = Arc::new(|| {
+        let _ = slint::invoke_from_event_loop(pump);
+    });
+    clipboard::configure(&data.settings);
+    clipboard::spawn_watcher(clip_tx, wake.clone());
+    let platform = Platform::start(wake, ev_tx);
+    let errors = platform.apply(&data.settings);
+    let mut state = State {
+        draft_hotkeys: data.settings.hotkeys.clone(),
+        draft_remaps: data.settings.remaps.clone(),
+        data,
+        dirty: false,
+        platform,
+        clip_rx,
+        ev_rx,
+        window: None,
+        last_expire: Instant::now(),
+        errors,
+        status: String::new(),
+        tab: Tab::Clipboard,
+        self_set: None,
+        clip_filter: ClipFilter::default(),
+        clip_items: Vec::new(),
+        clip_rows: Vec::new(),
+        clip_sel: 0,
+        clip_edit: None,
+        snip_sort: SnippetSort::Name,
+        snip_items: Vec::new(),
+        snip_sel: None,
+        note_period: Period::All,
+        note_sel: None,
+        note_rows: Vec::new(),
+        note_wins: Vec::new(),
+        capturing: None,
+        confirm_key: 0,
+        focus_token: 0,
+    };
+    state.dirty |= state.data.expire_notes();
+    state.auto_backup();
+    STATE.with(|s| *s.borrow_mut() = Some(state));
+    // Periodic work: debounced save, note expiry, daily backup.
+    let timer = Timer::default();
+    timer.start(TimerMode::Repeated, Duration::from_secs(1), || {
+        with_state(State::tick);
+    });
+    TIMER.with(|t| *t.borrow_mut() = Some(timer));
+    if !start_hidden {
+        with_state(|s| {
+            s.show(Tab::from_index(tab));
+            // Debug aid: `--open-note` also opens the first note in its own window.
+            if std::env::args().any(|a| a == "--open-note")
+                && let Some(id) = s.data.notes.first().map(|n| n.id)
+            {
+                s.open_note_window(id);
+            }
+        });
     }
+}
 
-    /// Recording swallows every key, so it must never outlive the remap tab being visible.
-    fn stop_capture(&mut self) {
-        if self.capturing.take().is_some() {
-            self.platform.cancel_capture();
+/// Drains what the background threads queued. Runs on the UI thread.
+fn pump() {
+    with_state(|s| {
+        while let Ok(item) = s.clip_rx.try_recv() {
+            if s.self_set.take().is_some_and(|(k, t)| k == item.kind && t == item.text) {
+                continue;
+            }
+            s.data.push_item(item.kind, item.text, item.source);
+            s.dirty = true;
+            if s.tab == Tab::Clipboard && s.window_visible() {
+                s.clip_refresh();
+            }
+        }
+        s.remap_poll_capture();
+    });
+    let events: Vec<Event> = with_state(|s| s.ev_rx.try_iter().collect()).unwrap_or_default();
+    for ev in events {
+        match ev {
+            Event::Hotkey(HotkeyAction::Clipboard) => {
+                with_state(|s| s.show(Tab::Clipboard));
+            }
+            Event::Hotkey(HotkeyAction::Snippets) => {
+                with_state(|s| s.show(Tab::Snippets));
+            }
+            Event::Hotkey(HotkeyAction::NewNote) => {
+                with_state(|s| {
+                    s.new_note();
+                    s.show(Tab::Notes);
+                });
+            }
+            Event::TrayOpen => {
+                with_state(|s| {
+                    let tab = s.tab;
+                    s.show(tab);
+                });
+            }
+            Event::TrayQuit => {
+                let _ = slint::quit_event_loop();
+            }
         }
     }
+}
 
-    /// What choosing an item does, as a button label.
-    fn choose_label(&self) -> &'static str {
-        if self.data.settings.paste_after_select { "貼り付け" } else { "コピー" }
+impl State {
+    fn win(&self) -> &MainWindow {
+        self.window.as_ref().expect("main window")
     }
 
-    /// Puts text on the clipboard and, if enabled, pastes it into the previous window.
-    fn choose_snippet(&mut self, ctx: &egui::Context, i: usize) {
-        let s = &mut self.data.snippets[i];
-        s.last_used = model::now();
-        s.uses = s.uses.saturating_add(1);
-        let source = Source::new(VELQIT, format!("スニペット「{}」", s.name));
-        let entry = ClipEntry::new(ClipKind::Text, s.body.clone(), source);
-        self.choose_entry(ctx, entry);
+    fn window_visible(&self) -> bool {
+        self.window.as_ref().is_some_and(|w| w.window().is_visible())
     }
 
-    fn choose_entry(&mut self, ctx: &egui::Context, entry: ClipEntry) {
-        if let Err(e) = clipboard::set_entry(&entry) {
-            self.status = format!("クリップボードに書き込めません: {e}");
-            return;
+    fn tick(&mut self) {
+        if self.last_expire.elapsed() > Duration::from_secs(60) {
+            self.last_expire = Instant::now();
+            if self.data.expire_notes() {
+                self.dirty = true;
+                self.sync_note_windows();
+            }
+            self.auto_backup();
         }
-        self.self_set = Some((entry.kind, entry.text.clone()));
-        // A reused history entry carries its own source, so its origin is kept.
-        self.data.push_item(entry.kind, entry.text, entry.source);
-        self.dirty = true;
-        if self.data.settings.paste_after_select {
-            self.hide(ctx);
-            self.platform.paste_to_previous();
-        } else {
-            self.status = "コピーしました".into();
+        if self.dirty {
+            self.save();
         }
-    }
-
-    fn new_note(&mut self) {
-        let id = self.data.notes.iter().map(|n| n.id).max().unwrap_or(0) + 1;
-        let t = model::now();
-        self.data.notes.push(Note { id, title: String::new(), body: String::new(), created: t, updated: t, pinned: false, source: Source::default() });
-        self.note_sel = Some(id);
-        self.focus_note = true;
-        self.dirty = true;
     }
 
     fn save(&mut self) {
         match self.data.save() {
             Ok(()) => self.dirty = false,
-            Err(e) => self.status = format!("保存に失敗しました: {e}"),
+            Err(e) => self.set_status(format!("保存に失敗しました: {e}")),
         }
-        self.last_save = Instant::now();
+    }
+
+    pub fn set_status(&mut self, msg: impl Into<String>) {
+        self.status = msg.into();
+        self.refresh_shell();
     }
 
     fn backup_now(&mut self) {
         match self.data.backup_to(&Data::backups_dir(), self.data.settings.backup_keep) {
-            Ok(p) => self.status = format!("バックアップしました: {}", p.display()),
-            Err(e) => self.status = format!("バックアップに失敗しました: {e}"),
+            Ok(p) => self.set_status(format!("バックアップしました: {}", p.display())),
+            Err(e) => self.set_status(format!("バックアップに失敗しました: {e}")),
         }
     }
 
@@ -233,21 +271,119 @@ impl VelqitApp {
         }
     }
 
-    fn replace_data(&mut self, d: Data) {
-        self.stop_capture();
-        self.data = d;
-        self.draft_hotkeys = self.data.settings.hotkeys.clone();
-        self.draft_remaps = self.data.settings.remaps.clone();
-        self.note_sel = None;
-        self.snippet_sel = None;
-        clipboard::configure(&self.data.settings);
-        self.apply_settings();
+    /// Creates the window on first use and wires up all callbacks.
+    fn ensure_window(&mut self) {
+        if self.window.is_some() {
+            return;
+        }
+        let w = MainWindow::new().expect("create window");
+        // The close button only hides; quitting is done from the tray or the settings tab.
+        w.window().on_close_requested(|| {
+            with_state(State::hide);
+            slint::CloseRequestResponse::KeepWindowShown
+        });
+        let shell = w.global::<Shell>();
+        shell.on_tab_selected(|i| {
+            with_state(|s| s.go(Tab::from_index(i)));
+        });
+        shell.on_clear_status(|| {
+            with_state(|s| s.set_status(""));
+        });
+        shell.on_escape(|| {
+            with_state(State::escape);
+        });
+        clipboard_tab::setup(&w);
+        snippets_tab::setup(&w);
+        notes_tab::setup(&w);
+        remap_tab::setup(&w);
+        data_tab::setup(&w);
+        settings_tab::setup(&w);
+        self.window = Some(w);
     }
 
-    fn apply_settings(&mut self) {
-        self.errors = self.platform.apply(&self.data.settings);
-        self.status = if self.errors.is_empty() { "適用しました".into() } else { String::new() };
-        self.dirty = true;
+    /// Shows the window on `tab`, as after a hotkey or a tray click.
+    fn show(&mut self, tab: Tab) {
+        self.ensure_window();
+        // A hotkey should always show the newest items.
+        self.clip_filter = ClipFilter::default();
+        self.go(tab);
+        let w = self.win();
+        let _ = w.show();
+        w.window().set_minimized(false);
+        // winit may re-register raw input when a window is created, which silences the keyboard hook.
+        platform::reapply_raw_input_fix();
+    }
+
+    fn hide(&mut self) {
+        self.stop_capture();
+        if let Some(w) = &self.window {
+            let _ = w.hide();
+        }
+    }
+
+    /// Switches tabs inside the window.
+    fn go(&mut self, tab: Tab) {
+        self.stop_capture();
+        self.tab = tab;
+        self.clip_sel = 0;
+        self.clip_edit = None;
+        self.confirm_key += 1;
+        self.focus_token += 1;
+        let w = self.win();
+        w.global::<Shell>().set_current_tab(tab as i32);
+        w.global::<Shell>().set_focus_token(self.focus_token);
+        self.win().global::<crate::Clip>().set_search("".into());
+        self.win().global::<crate::Snip>().set_search("".into());
+        self.win().global::<crate::Notes>().set_search("".into());
+        self.clip_filter.query.clear();
+        self.refresh_tab();
+        self.refresh_shell();
+    }
+
+    fn escape(&mut self) {
+        match self.tab {
+            Tab::Clipboard if self.clip_edit.is_some() => {
+                self.clip_edit = None;
+                self.clip_refresh();
+            }
+            Tab::Clipboard | Tab::Snippets => self.hide(),
+            _ => {}
+        }
+    }
+
+    pub fn refresh_tab(&mut self) {
+        match self.tab {
+            Tab::Clipboard => self.clip_refresh(),
+            Tab::Snippets => self.snip_refresh(true),
+            Tab::Notes => self.notes_refresh(true),
+            Tab::Remap => self.remap_refresh(),
+            Tab::Data => self.data_refresh(),
+            Tab::Settings => self.settings_refresh(),
+        }
+    }
+
+    /// Status line, errors and the keyboard hints of the current tab.
+    pub fn refresh_shell(&self) {
+        let Some(w) = &self.window else { return };
+        let shell = w.global::<Shell>();
+        shell.set_status(self.status.as_str().into());
+        shell.set_errors(self.errors.join("\n").into());
+        let hint = |k: &str, what: &str| Hint { key: k.into(), what: what.into() };
+        let choose = self.choose_label();
+        let mut v = match self.tab {
+            Tab::Clipboard if self.clip_edit.is_some() => vec![hint("Ctrl+S", "保存"), hint("Esc", "編集をやめる")],
+            Tab::Clipboard => {
+                vec![hint("↑↓", "選択"), hint("Enter", choose), hint("ダブルクリック", choose), hint("右クリック", "ピン留め・削除"), hint("Ctrl+P", "ピン留め"), hint("Ctrl+F", "検索"), hint("Esc", "閉じる")]
+            }
+            Tab::Snippets => vec![hint("↑↓", "選択"), hint("Enter", choose), hint("ダブルクリック", choose), hint("Ctrl+N", "新規"), hint("Ctrl+F", "検索"), hint("Esc", "閉じる")],
+            Tab::Notes => vec![hint("↑↓", "選択"), hint("Enter", "本文を編集"), hint("Ctrl+N", "新規"), hint("Ctrl+P", "ピン留め"), hint("Ctrl+F", "検索")],
+            _ => Vec::new(),
+        };
+        v.push(hint("Ctrl+1〜6", "タブ切替"));
+        if let Some(key) = self.hotkey_for(self.tab) {
+            v.push(hint(key, if self.tab == Tab::Notes { "どこからでも新規メモ" } else { "どこからでも開く" }));
+        }
+        shell.set_hints(text::model_of(v));
     }
 
     /// The hotkey that opens `tab`, if any, for hints in the UI.
@@ -262,146 +398,77 @@ impl VelqitApp {
         (!key.trim().is_empty()).then_some(key.as_str())
     }
 
-    /// Daily tools on the left, configuration on the right.
-    fn tab_bar(&mut self, ui: &mut egui::Ui) {
-        let mut clicked = None;
-        let mut tab_button = |ui: &mut egui::Ui, tab: Tab| {
-            let text = RichText::new(tab.label()).size(14.0);
-            let mut r = ui.selectable_label(self.tab == tab, text);
-            if let Some(key) = self.hotkey_for(tab) {
-                let what = if tab == Tab::Notes { "新規メモ" } else { "開く" };
-                r = r.on_hover_text(format!("{key} でどこからでも{what}"));
-            }
-            if r.clicked() && self.tab != tab {
-                clicked = Some(tab);
-            }
-        };
-        ui.horizontal(|ui| {
-            for tab in [Tab::Clipboard, Tab::Snippets, Tab::Notes] {
-                tab_button(ui, tab);
-            }
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                for tab in [Tab::Settings, Tab::Data, Tab::Remap] {
-                    tab_button(ui, tab);
-                }
-            });
-        });
-        if let Some(tab) = clicked {
-            self.go(tab);
+    /// What choosing an item does, as a button label.
+    fn choose_label(&self) -> &'static str {
+        if self.data.settings.paste_after_select { "貼り付け" } else { "コピー" }
+    }
+
+    /// Recording swallows every key, so it must never outlive the remap tab being visible.
+    fn stop_capture(&mut self) {
+        if self.capturing.take().is_some() {
+            self.platform.cancel_capture();
         }
     }
 
-    /// Keyboard/mouse hints for the current tab, shown at the bottom of the window.
-    fn hints(&self) -> Vec<(String, &'static str)> {
-        let s = |k: &str| k.to_string();
-        let choose = self.choose_label();
-        let mut v = match self.tab {
-            Tab::Clipboard if self.clip_edit.is_some() => vec![(s("Esc"), "編集をやめる")],
-            Tab::Clipboard => {
-                let click = if self.show_detail { "ダブルクリック" } else { "クリック" };
-                vec![(s("↑↓"), "選択"), (s("Enter"), choose), (s(click), choose), (s("右クリック"), "ピン留め・削除"), (s("Esc"), "閉じる")]
-            }
-            Tab::Snippets => vec![(s("↑↓"), "選択"), (s("Enter"), choose), (s("ダブルクリック"), choose), (s("Esc"), "閉じる")],
-            _ => Vec::new(),
-        };
-        if let Some(key) = self.hotkey_for(self.tab) {
-            v.push((key.to_string(), if self.tab == Tab::Notes { "どこからでも新規メモ" } else { "どこからでも開く" }));
-        }
-        v
+    fn choose_snippet(&mut self, i: usize) {
+        let s = &mut self.data.snippets[i];
+        s.last_used = model::now();
+        s.uses = s.uses.saturating_add(1);
+        let source = Source::new(VELQIT, format!("スニペット「{}」", s.name));
+        let entry = ClipEntry::new(ClipKind::Text, s.body.clone(), source);
+        self.choose_entry(entry);
     }
 
-    fn bottom_bar(&mut self, ui: &mut egui::Ui) {
-        let hints = self.hints();
-        if hints.is_empty() && self.errors.is_empty() && self.status.is_empty() {
+    /// Puts an entry on the clipboard and, if enabled, pastes it into the previous window.
+    fn choose_entry(&mut self, entry: ClipEntry) {
+        if let Err(e) = clipboard::set_entry(&entry) {
+            self.set_status(format!("クリップボードに書き込めません: {e}"));
             return;
         }
-        egui::Panel::bottom("status").show(ui, |ui| {
-            for e in &self.errors {
-                ui.colored_label(ui.visuals().error_fg_color, e);
-            }
-            if !self.status.is_empty() {
-                ui.horizontal(|ui| {
-                    if ui.small_button("×").on_hover_text("消す").clicked() {
-                        self.status.clear();
-                    }
-                    ui.add(egui::Label::new(&self.status).truncate());
-                });
-            }
-            if !hints.is_empty() {
-                ui.horizontal_wrapped(|ui| key_hints(ui, &hints));
-            }
-        });
-    }
-}
-
-impl eframe::App for VelqitApp {
-    fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
-        while let Ok(item) = self.clip_rx.try_recv() {
-            if self.self_set.take().is_some_and(|(k, t)| k == item.kind && t == item.text) {
-                continue;
-            }
-            self.data.push_item(item.kind, item.text, item.source);
-            self.dirty = true;
-        }
-        while let Ok(ev) = self.ev_rx.try_recv() {
-            match ev {
-                Event::Hotkey(HotkeyAction::Clipboard) => self.show(ctx, Tab::Clipboard),
-                Event::Hotkey(HotkeyAction::Snippets) => self.show(ctx, Tab::Snippets),
-                Event::Hotkey(HotkeyAction::NewNote) => {
-                    self.new_note();
-                    self.show(ctx, Tab::Notes);
-                }
-                Event::TrayOpen => {
-                    let tab = self.tab;
-                    self.show(ctx, tab);
-                }
-                Event::TrayQuit => {
-                    self.quitting = true;
-                    ctx.send_viewport_cmd(ViewportCommand::Close);
-                }
-            }
-        }
-        if self.last_expire.elapsed() > Duration::from_secs(60) {
-            self.last_expire = Instant::now();
-            self.dirty |= self.data.expire_notes();
-            self.auto_backup();
-        }
-        if self.dirty && self.last_save.elapsed() > Duration::from_secs(1) {
-            self.save();
-        } else if self.dirty {
-            ctx.request_repaint_after(Duration::from_secs(1));
+        self.self_set = Some((entry.kind, entry.text.clone()));
+        // A reused history entry carries its own source, so its origin is kept.
+        self.data.push_item(entry.kind, entry.text, entry.source);
+        self.dirty = true;
+        if self.data.settings.paste_after_select {
+            self.hide();
+            self.platform.paste_to_previous();
+        } else {
+            self.set_status("コピーしました");
+            self.refresh_tab();
         }
     }
 
-    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
-        let ctx = ui.ctx().clone();
-        if ctx.input(|i| i.viewport().close_requested()) && !self.quitting {
-            ctx.send_viewport_cmd(ViewportCommand::CancelClose);
-            self.hide(&ctx);
+    fn new_note(&mut self) {
+        let id = self.data.notes.iter().map(|n| n.id).max().unwrap_or(0) + 1;
+        let t = model::now();
+        self.data.notes.push(Note { id, title: String::new(), body: String::new(), created: t, updated: t, pinned: false, source: Source::default() });
+        self.note_sel = Some(id);
+        self.dirty = true;
+        if self.window.is_some() {
+            self.win().global::<crate::Notes>().set_search("".into());
+            self.note_period = Period::All;
+            self.notes_refresh(true);
+            self.focus_note_body();
         }
-        if ctx.input(|i| i.key_pressed(Key::Escape)) && matches!(self.tab, Tab::Clipboard | Tab::Snippets) && self.clip_edit.is_none() {
-            self.hide(&ctx);
-        }
-
-        egui::Panel::top("tabs").show(ui, |ui| {
-            ui.add_space(2.0);
-            self.tab_bar(ui);
-            ui.add_space(2.0);
-        });
-        self.bottom_bar(ui);
-
-        egui::CentralPanel::default_margins().show(ui, |ui| match self.tab {
-            Tab::Clipboard => self.clipboard_tab(ui),
-            Tab::Snippets => self.snippets_tab(ui),
-            Tab::Notes => self.notes_tab(ui),
-            Tab::Remap => self.remap_tab(ui),
-            Tab::Data => self.data_tab(ui),
-            Tab::Settings => self.settings_tab(ui),
-        });
     }
 
-    fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
-        self.save();
-        self.platform.shutdown();
+    fn replace_data(&mut self, d: Data) {
+        self.stop_capture();
+        self.data = d;
+        self.draft_hotkeys = self.data.settings.hotkeys.clone();
+        self.draft_remaps = self.data.settings.remaps.clone();
+        self.note_sel = None;
+        self.note_wins.clear();
+        self.snip_sel = None;
+        clipboard::configure(&self.data.settings);
+        self.apply_settings();
+    }
+
+    fn apply_settings(&mut self) {
+        self.errors = self.platform.apply(&self.data.settings);
+        self.status = if self.errors.is_empty() { "適用しました".into() } else { String::new() };
+        self.dirty = true;
+        self.refresh_tab();
+        self.refresh_shell();
     }
 }

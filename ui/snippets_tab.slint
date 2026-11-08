@@ -1,0 +1,115 @@
+import { LineEdit, ComboBox, TextEdit, Palette } from "std-widgets.slint";
+import { Btn, Shell, ListItem, NavScope, Dim, Title, ConfirmButton, EmptyState, ItemList } from "common.slint";
+
+export global Snip {
+    in property <[ListItem]> rows;
+    in-out property <int> selected: -1;
+    in-out property <string> search;
+    in property <string> choose-label: "貼り付け";
+    in property <[string]> sort-options: ["名前順", "更新順", "よく使う順", "最近使った順"];
+    in-out property <int> sort-index;
+    in property <string> empty-body;
+    in property <bool> has-snippets;
+    in property <bool> has-detail;
+    in-out property <string> name;
+    in-out property <string> body;
+    in property <string> meta;
+    in property <int> select-key;
+    in property <int> name-focus-token;
+
+    callback nav(int);
+    callback enter();
+    callback row-clicked(int);
+    callback row-double-clicked(int);
+    callback search-edited();
+    callback sort-changed(int);
+    callback add();
+    callback choose();
+    callback delete-snippet();
+    callback name-edited();
+    callback body-edited();
+}
+
+export component SnippetsTab inherits HorizontalLayout {
+    spacing: 12px;
+    padding: 8px;
+    if !Snip.has-snippets: EmptyState {
+        title: "スニペットはまだありません";
+        body: Snip.empty-body;
+        Btn { text: "＋ 新規スニペット"; primary: true; clicked => { Snip.add(); } }
+    }
+    if Snip.has-snippets: NavScope {
+        width: (root.width - 40px) * 0.38;
+        in property <int> token: Shell.focus-token;
+        changed token => { search.focus(); }
+        in property <int> find: Shell.find-token;
+        changed find => { search.focus(); }
+        init => { search.focus(); }
+        nav(d) => { Snip.nav(d); }
+        enter => { Snip.enter(); }
+        VerticalLayout {
+        spacing: 6px;
+        search := LineEdit {
+            placeholder-text: "名前・本文で検索…";
+            text <=> Snip.search;
+            edited => { Snip.search-edited(); }
+        }
+        HorizontalLayout {
+            spacing: 6px;
+            Btn { text: "＋ 新規"; clicked => { Snip.add(); } }
+            ComboBox {
+                model: Snip.sort-options;
+                current-index: Snip.sort-index;
+                selected => { Snip.sort-changed(self.current-index); }
+            }
+        }
+        Rectangle { height: 1px; background: Palette.border; }
+        if Snip.rows.length == 0: Dim { text: "一致するスニペットはありません。"; vertical-stretch: 1; }
+        if Snip.rows.length > 0: ItemList {
+            model: Snip.rows;
+            selected: Snip.selected;
+            vertical-stretch: 1;
+            clicked(i) => { search.focus(); Snip.row-clicked(i); }
+            double-clicked(i) => { search.focus(); Snip.row-double-clicked(i); }
+        }
+        }
+    }
+    if Snip.has-snippets: VerticalLayout {
+        spacing: 8px;
+        horizontal-stretch: 1;
+        min-width: 0px;
+        preferred-width: 0px;
+        if !Snip.has-detail: EmptyState {
+            title: "スニペットが選ばれていません";
+            body: "左の一覧から選ぶと、ここで中身を編集できます。";
+        }
+        if Snip.has-detail: VerticalLayout {
+            spacing: 8px;
+            HorizontalLayout {
+                spacing: 8px;
+                Dim { text: "名前"; vertical-alignment: center; }
+                name-edit := LineEdit {
+                    text <=> Snip.name;
+                    font-size: 16px;
+                    edited => { Snip.name-edited(); }
+                    property <int> token: Snip.name-focus-token;
+                    changed token => { self.focus(); self.select-all(); }
+                }
+            }
+            HorizontalLayout {
+                spacing: 6px;
+                Btn { text: Snip.choose-label; primary: true; clicked => { Snip.choose(); } }
+                Rectangle { horizontal-stretch: 1; }
+                ConfirmButton { text: "削除"; key: Snip.select-key; confirmed => { Snip.delete-snippet(); } }
+            }
+            Dim { text: Snip.meta; }
+            Dim { text: "本文"; }
+            TextEdit {
+                text <=> Snip.body;
+                placeholder-text: "貼り付ける内容";
+                vertical-stretch: 1;
+                edited => { Snip.body-edited(); }
+            }
+        }
+    }
+}

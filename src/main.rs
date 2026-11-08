@@ -2,39 +2,19 @@
 
 mod app;
 mod clipboard;
-mod fonts;
 mod keys;
 mod model;
 mod platform;
 mod remap;
 
-use eframe::egui;
+slint::include_modules!();
 
-fn main() -> eframe::Result {
+fn main() {
     if !platform::ensure_single_instance() {
-        return Ok(());
+        return;
     }
     let start_hidden = std::env::args().any(|a| a == "--hidden");
-    let data = model::Data::load();
-
-    let options = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default()
-            .with_title("velqit")
-            .with_inner_size([760.0, 520.0])
-            .with_min_inner_size([420.0, 300.0])
-            .with_visible(!start_hidden),
-        ..Default::default()
-    };
-    eframe::run_native(
-        "velqit",
-        options,
-        Box::new(move |cc| {
-            fonts::install_cjk_font(&cc.egui_ctx);
-            let (clip_tx, clip_rx) = crossbeam_channel::unbounded();
-            let (ev_tx, ev_rx) = crossbeam_channel::unbounded();
-            clipboard::spawn_watcher(clip_tx, cc.egui_ctx.clone());
-            let platform = platform::Platform::start(cc.egui_ctx.clone(), ev_tx);
-            Ok(Box::new(app::VelqitApp::new(&cc.egui_ctx, data, clip_rx, ev_rx, platform)))
-        }),
-    )
+    // Debug aid: `--tab N` opens on that tab (0 = clipboard ... 5 = settings).
+    let tab = std::env::args().skip_while(|a| a != "--tab").nth(1).and_then(|n| n.parse().ok()).unwrap_or(0);
+    app::run(model::Data::load(), start_hidden, tab);
 }

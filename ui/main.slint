@@ -1,0 +1,129 @@
+import { Palette } from "std-widgets.slint";
+import { Shell, Hint, KeyCap, Dim } from "common.slint";
+import { ClipboardTab, Clip } from "clipboard_tab.slint";
+import { SnippetsTab, Snip } from "snippets_tab.slint";
+import { NotesTab, Notes } from "notes_tab.slint";
+import { RemapTab } from "remap_tab.slint";
+import { DataTabView } from "data_tab.slint";
+import { SettingsTabView } from "settings_tab.slint";
+
+export { Shell, Hint }
+export { Clip } from "clipboard_tab.slint";
+export { Snip } from "snippets_tab.slint";
+export { Notes } from "notes_tab.slint";
+export { Remap, RemapRow, Example } from "remap_tab.slint";
+export { DataTab, BackupRow } from "data_tab.slint";
+export { SettingsTab } from "settings_tab.slint";
+export { NoteWindow, MdBlock } from "note_window.slint";
+
+component TabButton inherits Rectangle {
+    in property <string> text;
+    in property <bool> active;
+    callback clicked;
+    height: 30px;
+    min-width: t.preferred-width + 24px;
+    border-radius: 4px;
+    background: root.active ? Palette.accent-background.with-alpha(0.35) : (ta.has-hover ? Palette.foreground.with-alpha(0.08) : transparent);
+    t := Text { text: root.text; font-size: 14px; horizontal-alignment: center; vertical-alignment: center; }
+    ta := TouchArea { clicked => { root.clicked(); } }
+}
+
+export component MainWindow inherits Window {
+    title: "velqit";
+    default-font-family: "Yu Gothic UI";
+    default-font-size: 13px;
+    preferred-width: 900px;
+    preferred-height: 540px;
+    min-width: 640px;
+    min-height: 360px;
+    background: Palette.background;
+
+    // Switching tabs destroys the focused widget, so focus is restored a moment later: first
+    // the window (for tabs without a search box), then the tab's search box.
+    function switch-tab(i: int) {
+        Shell.tab-selected(i);
+        refocus.running = true;
+    }
+    refocus := Timer {
+        interval: 30ms;
+        running: false;
+        triggered => {
+            self.running = false;
+            fs.focus();
+            Shell.find-token += 1;
+        }
+    }
+
+    fs := FocusScope {
+        // Tabs without a search box would leave no focus holder, so the shortcuts would be dead.
+        init => { self.focus(); }
+        property <int> shown: Shell.focus-token;
+        changed shown => { if Shell.current-tab >= 3 { self.focus(); } }
+        // Window-wide shortcuts. Caught before the focused widget; only Ctrl combinations that
+        // text fields do not use themselves.
+        capture-key-pressed(e) => {
+            if !e.modifiers.control { return reject; }
+            if e.text == Key.Tab {
+                root.switch-tab(Math.mod(Shell.current-tab + (e.modifiers.shift ? 5 : 1), 6));
+                return accept;
+            }
+            if e.text >= "1" && e.text <= "6" { root.switch-tab(e.text.to-float() - 1); return accept; }
+            if (e.text == "f" || e.text == "F") && Shell.current-tab <= 2 && !Clip.editing { Shell.find-token += 1; return accept; }
+            if (e.text == "n" || e.text == "N") && Shell.current-tab == 1 { Snip.add(); return accept; }
+            if (e.text == "n" || e.text == "N") && Shell.current-tab == 2 { Notes.add(); return accept; }
+            if (e.text == "p" || e.text == "P") && Shell.current-tab == 0 && Clip.has-detail && !Clip.editing { Clip.toggle-pin(); return accept; }
+            if (e.text == "p" || e.text == "P") && Shell.current-tab == 2 && Notes.has-detail { Notes.toggle-pin(); return accept; }
+            if (e.text == "s" || e.text == "S") && Shell.current-tab == 0 && Clip.editing { Clip.save-edit(); return accept; }
+            reject
+        }
+        key-pressed(e) => {
+            if e.text == Key.Escape { Shell.escape(); return accept; }
+            reject
+        }
+        VerticalLayout {
+            padding: 6px;
+            spacing: 4px;
+            HorizontalLayout {
+                spacing: 2px;
+                TabButton { text: "クリップボード"; active: Shell.current-tab == 0; clicked => { root.switch-tab(0); } }
+                TabButton { text: "スニペット"; active: Shell.current-tab == 1; clicked => { root.switch-tab(1); } }
+                TabButton { text: "メモ"; active: Shell.current-tab == 2; clicked => { root.switch-tab(2); } }
+                Rectangle { horizontal-stretch: 1; }
+                TabButton { text: "キーリマップ"; active: Shell.current-tab == 3; clicked => { root.switch-tab(3); } }
+                TabButton { text: "データ"; active: Shell.current-tab == 4; clicked => { root.switch-tab(4); } }
+                TabButton { text: "設定"; active: Shell.current-tab == 5; clicked => { root.switch-tab(5); } }
+            }
+            Rectangle { height: 1px; background: Palette.border; }
+            Rectangle {
+                vertical-stretch: 1;
+                if Shell.current-tab == 0: ClipboardTab { }
+                if Shell.current-tab == 1: SnippetsTab { }
+                if Shell.current-tab == 2: NotesTab { }
+                if Shell.current-tab == 3: RemapTab { }
+                if Shell.current-tab == 4: DataTabView { }
+                if Shell.current-tab == 5: SettingsTabView { }
+            }
+            if Shell.errors != "" || Shell.status != "" || Shell.hints.length > 0: Rectangle { height: 1px; background: Palette.border; }
+            if Shell.errors != "": Text { text: Shell.errors; color: #e06c68; wrap: word-wrap; }
+            if Shell.status != "": HorizontalLayout {
+                spacing: 6px;
+                Rectangle {
+                    width: 20px;
+                    Text { text: "×"; horizontal-alignment: center; vertical-alignment: center; }
+                    TouchArea { clicked => { Shell.clear-status(); } }
+                }
+                Text { text: Shell.status; overflow: elide; vertical-alignment: center; }
+            }
+            if Shell.hints.length > 0: HorizontalLayout {
+                spacing: 4px;
+                alignment: start;
+                for h in Shell.hints: HorizontalLayout {
+                    spacing: 4px;
+                    KeyCap { key: h.key; }
+                    Dim { text: h.what; vertical-alignment: center; }
+                    Rectangle { width: 6px; }
+                }
+            }
+        }
+    }
+}

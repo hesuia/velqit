@@ -1,13 +1,13 @@
 //! Fallback for platforms without a native backend yet (Linux support is planned).
 
-use super::Event;
+use super::{Event, Waker};
 use crate::model::{Settings, Source};
 use crossbeam_channel::Sender;
 
 pub struct Platform;
 
 impl Platform {
-    pub fn start(_ctx: eframe::egui::Context, _tx: Sender<Event>) -> Self {
+    pub fn start(_wake: Waker, _tx: Sender<Event>) -> Self {
         Platform
     }
 
@@ -37,6 +37,8 @@ pub fn clipboard_is_sensitive() -> bool {
 pub fn clipboard_source() -> Source {
     Source::default()
 }
+
+pub fn reapply_raw_input_fix() {}
 
 pub fn ensure_single_instance() -> bool {
     true

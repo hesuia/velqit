@@ -1,0 +1,207 @@
+import { LineEdit, CheckBox, ComboBox, TextEdit, Palette } from "std-widgets.slint";
+import { Btn, Shell, ListItem, KV, NavScope, Dim, Title, ConfirmButton, DangerButton, Chip, EmptyState, ItemList } from "common.slint";
+
+export global Clip {
+    in property <[ListItem]> rows;
+    in-out property <int> selected: -1;
+    in property <string> count;
+    in-out property <string> search;
+    in property <string> choose-label: "貼り付け";
+    in property <string> search-hint: "本文・ウィンドウ名で検索…";
+    // filters
+    in property <[string]> kind-options: ["すべての種類", "テキスト", "ファイル"];
+    in property <int> kind-index;
+    in property <[string]> app-options;
+    in property <int> app-index;
+    in property <[string]> period-options: ["全期間", "今日", "7日以内", "30日以内"];
+    in property <int> period-index;
+    in-out property <bool> pinned-only;
+    in-out property <bool> edited-only;
+    in property <bool> filter-active;
+    // detail
+    in property <bool> has-detail;
+    in property <string> detail-title;
+    in property <bool> is-text;
+    in property <bool> pinned;
+    in property <bool> editing;
+    in-out property <string> edit-text;
+    in property <[KV]> meta;
+    in property <string> text;
+    in property <string> original;
+    in property <bool> can-filter-app;
+    in property <int> select-key;
+
+    callback nav(int);
+    callback enter();
+    callback row-clicked(int);
+    callback row-double-clicked(int);
+    callback star-clicked(int);
+    callback menu-choose(int);
+    callback menu-pin(int);
+    callback menu-delete(int);
+    callback search-edited();
+    callback filter-changed(int, int);
+    callback filters-toggled();
+    callback clear-filters();
+    callback clear-unpinned();
+    callback choose();
+    callback toggle-pin();
+    callback delete-entry();
+    callback start-edit();
+    callback save-edit();
+    callback cancel-edit();
+    callback revert();
+    callback to-snippet();
+    callback to-note();
+    callback filter-app();
+}
+
+component Detail inherits VerticalLayout {
+    spacing: 8px;
+    if !Clip.has-detail: EmptyState {
+        title: "項目が選ばれていません";
+        body: "左の一覧から選ぶと、内容と操作がここに出ます。";
+    }
+    if Clip.has-detail: VerticalLayout {
+        spacing: 8px;
+        Title { text: Clip.detail-title; }
+        if Clip.editing: HorizontalLayout {
+            spacing: 6px;
+            alignment: start;
+            Text { text: "編集中"; color: #e0a030; vertical-alignment: center; }
+            Btn { text: "保存"; primary: true; clicked => { Clip.save-edit(); } }
+            Btn { text: "キャンセル"; clicked => { Clip.cancel-edit(); } }
+        }
+        if !Clip.editing: HorizontalLayout {
+            spacing: 6px;
+            alignment: start;
+            Btn { text: Clip.choose-label; primary: true; clicked => { Clip.choose(); } }
+            Chip { text: Clip.pinned ? "★ ピン留め中" : "☆ ピン留め"; checked: Clip.pinned; clicked => { Clip.toggle-pin(); } }
+            if Clip.is-text: Btn { text: "編集"; clicked => { Clip.start-edit(); } }
+        }
+        VerticalLayout {
+            spacing: 2px;
+            for kv[i] in Clip.meta: HorizontalLayout {
+                spacing: 10px;
+                Dim { text: kv.k; width: 70px; vertical-alignment: center; }
+                Text { text: kv.v; overflow: elide; vertical-alignment: center; horizontal-stretch: 1; min-width: 0px; preferred-width: 0px; font-size: 12px; }
+                if i == 0 && Clip.can-filter-app: Btn { text: "この元だけ表示"; height: 24px; clicked => { Clip.filter-app(); } }
+            }
+        }
+        if Clip.editing: TextEdit {
+            text <=> Clip.edit-text;
+            vertical-stretch: 1;
+            init => { self.focus(); }
+        }
+        if !Clip.editing: VerticalLayout {
+            spacing: 4px;
+            vertical-stretch: 1;
+            TextEdit { text: Clip.text; read-only: true; vertical-stretch: 1; }
+            if Clip.original != "": HorizontalLayout {
+                spacing: 8px;
+                Dim { text: "編集前のテキスト"; vertical-alignment: center; }
+                Btn { text: "これに戻す"; clicked => { Clip.revert(); } }
+            }
+            if Clip.original != "": TextEdit { text: Clip.original; read-only: true; height: 70px; }
+        }
+        if !Clip.editing: HorizontalLayout {
+            spacing: 6px;
+            if Clip.is-text: Dim { text: "このテキストを"; vertical-alignment: center; }
+            if Clip.is-text: Btn { text: "スニペットにする"; clicked => { Clip.to-snippet(); } }
+            if Clip.is-text: Btn { text: "メモにする"; clicked => { Clip.to-note(); } }
+            Rectangle { horizontal-stretch: 1; }
+            ConfirmButton { text: "削除"; key: Clip.select-key; confirmed => { Clip.delete-entry(); } }
+        }
+    }
+}
+
+component Filters inherits HorizontalLayout {
+    spacing: 6px;
+    ComboBox {
+        min-width: 0px;
+        preferred-width: 0px;
+        horizontal-stretch: 1;
+        model: Clip.kind-options;
+        current-index: Clip.kind-index;
+        selected => { Clip.filter-changed(0, self.current-index); }
+    }
+    ComboBox {
+        min-width: 0px;
+        preferred-width: 0px;
+        horizontal-stretch: 1;
+        model: Clip.app-options;
+        current-index: Clip.app-index;
+        selected => { Clip.filter-changed(1, self.current-index); }
+    }
+    ComboBox {
+        min-width: 0px;
+        preferred-width: 0px;
+        horizontal-stretch: 1;
+        model: Clip.period-options;
+        current-index: Clip.period-index;
+        selected => { Clip.filter-changed(2, self.current-index); }
+    }
+}
+
+component ListPane inherits NavScope {
+    in property <int> token: Shell.focus-token;
+    changed token => { search.focus(); }
+    in property <int> find: Shell.find-token;
+    changed find => { search.focus(); }
+    // Back to the list after an edit ends, so the arrow keys and shortcuts keep working.
+    in property <bool> editing: Clip.editing;
+    changed editing => { if !self.editing { search.focus(); } }
+    init => { search.focus(); }
+    nav(d) => { Clip.nav(d); }
+    enter => { Clip.enter(); }
+    VerticalLayout {
+    spacing: 6px;
+    search := LineEdit {
+        placeholder-text: Clip.search-hint;
+        text <=> Clip.search;
+        edited => { Clip.search-edited(); }
+    }
+    Filters { }
+    HorizontalLayout {
+        spacing: 12px;
+        alignment: start;
+        CheckBox { text: "ピンのみ"; checked <=> Clip.pinned-only; toggled => { Clip.filters-toggled(); } }
+        CheckBox { text: "編集済みのみ"; checked <=> Clip.edited-only; toggled => { Clip.filters-toggled(); } }
+        Btn { text: "× 解除"; visible: Clip.filter-active; clicked => { Clip.clear-filters(); } }
+    }
+    Rectangle { height: 1px; background: Palette.border; }
+    if Clip.rows.length == 0: EmptyState {
+        title: Clip.count == "0 / 0 件" ? "履歴はまだありません" : "条件に合う履歴はありません";
+        body: Clip.count == "0 / 0 件" ? "何かをコピーするとここに並びます。" : "検索語や絞り込みを変えてみてください。";
+        vertical-stretch: 1;
+    }
+    if Clip.rows.length > 0: ItemList {
+        model: Clip.rows;
+        selected: Clip.selected;
+        choose-label: Clip.choose-label;
+        menu: true;
+        vertical-stretch: 1;
+        clicked(i) => { search.focus(); Clip.row-clicked(i); }
+        double-clicked(i) => { search.focus(); Clip.row-double-clicked(i); }
+        star-clicked(i) => { Clip.star-clicked(i); }
+        menu-choose(i) => { Clip.menu-choose(i); }
+        menu-pin(i) => { Clip.menu-pin(i); }
+        menu-delete(i) => { Clip.menu-delete(i); }
+    }
+    HorizontalLayout {
+        spacing: 10px;
+        Dim { text: Clip.count; vertical-alignment: center; }
+        Rectangle { horizontal-stretch: 1; }
+        ConfirmButton { text: "ピン以外を削除"; key: Clip.select-key; confirmed => { Clip.clear-unpinned(); } }
+    }
+    }
+}
+
+export component ClipboardTab inherits Rectangle {
+    HorizontalLayout {
+        spacing: 12px;
+        padding: 8px;
+        pane := ListPane { width: (root.width - 40px) * 0.38; }
+        Detail { horizontal-stretch: 1; min-width: 0px; preferred-width: 0px; }
+    }
+}

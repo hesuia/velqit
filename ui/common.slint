@@ -1,0 +1,246 @@
+// Shared building blocks. The tabs follow one pattern so the layout tells what things do:
+// a list on the left, the chosen item on the right with its main action first (filled) and the
+// destructive one last, and settings grouped in titled sections.
+import { Palette, Button, ListView } from "std-widgets.slint";
+
+export struct ListItem {
+    text: string,
+    meta: string,
+    // -1: no star, 0: outline (not pinned), 1: filled (pinned)
+    star: int,
+    // A small heading row instead of an item.
+    header: bool,
+}
+
+export struct KV { k: string, v: string }
+
+// Standard button, but compact: the style's own height leaves too much empty space.
+export component Btn inherits Button {
+    height: 28px;
+}
+
+export component Dim inherits Text {
+    color: Palette.foreground.with-alpha(0.6);
+    font-size: 12px;
+    wrap: word-wrap;
+}
+
+export component Title inherits Text {
+    font-size: 15px;
+    font-weight: 700;
+}
+
+export component DangerButton inherits Rectangle {
+    in property <string> text;
+    callback clicked;
+    height: 28px;
+    min-width: label.preferred-width + 24px;
+    background: ta.has-hover ? #d9534f33 : transparent;
+    border-radius: 4px;
+    border-width: 1px;
+    border-color: #d9534f;
+    label := Text { text: root.text; color: #e06c68; horizontal-alignment: center; vertical-alignment: center; }
+    ta := TouchArea { clicked => { root.clicked(); } }
+}
+
+// Needs a second click: the first turns it into "really?" / "cancel".
+export component ConfirmButton inherits HorizontalLayout {
+    in property <string> text;
+    in property <string> confirm-text: "本当に削除する";
+    // Changing this disarms the button (e.g. the selection moved to another item).
+    in property <int> key;
+    callback confirmed;
+    private property <bool> armed;
+    spacing: 6px;
+    changed key => { root.armed = false; }
+    if !root.armed: DangerButton { text: root.text; clicked => { root.armed = true; } }
+    if root.armed: DangerButton { text: root.confirm-text; clicked => { root.armed = false; root.confirmed(); } }
+    if root.armed: Btn { text: "やめる"; clicked => { root.armed = false; } }
+}
+
+// A selectable chip: pin toggles, mode switches.
+export component Chip inherits Rectangle {
+    in property <string> text;
+    in property <bool> checked;
+    callback clicked;
+    height: 28px;
+    min-width: label.preferred-width + 20px;
+    border-radius: 4px;
+    border-width: 1px;
+    border-color: root.checked ? Palette.accent-background : Palette.border;
+    background: root.checked ? Palette.accent-background.with-alpha(0.35) : (ta.has-hover ? Palette.control-background.brighter(0.15) : Palette.control-background);
+    label := Text { text: root.text; color: Palette.foreground; horizontal-alignment: center; vertical-alignment: center; }
+    ta := TouchArea { clicked => { root.clicked(); } }
+}
+
+export component Section inherits Rectangle {
+    in property <string> title;
+    in property <string> desc;
+    background: Palette.alternate-background;
+    border-radius: 6px;
+    border-width: 1px;
+    border-color: Palette.border;
+    VerticalLayout {
+        padding: 12px;
+        spacing: 6px;
+        Title { text: root.title; }
+        if root.desc != "": Dim { text: root.desc; }
+        @children
+    }
+}
+
+export component EmptyState inherits VerticalLayout {
+    in property <string> title;
+    in property <string> body;
+    alignment: center;
+    spacing: 6px;
+    Text { text: root.title; font-weight: 700; horizontal-alignment: center; }
+    Dim { text: root.body; horizontal-alignment: center; }
+    @children
+}
+
+export component KeyCap inherits Rectangle {
+    in property <string> key;
+    border-width: 1px;
+    border-color: Palette.border;
+    border-radius: 3px;
+    min-width: t.preferred-width + 8px;
+    height: 18px;
+    t := Text { text: root.key; font-size: 11px; horizontal-alignment: center; vertical-alignment: center; }
+}
+
+// Footer for settings that only take effect when applied.
+export component ApplyBar inherits HorizontalLayout {
+    in property <bool> changed;
+    callback apply;
+    callback revert;
+    spacing: 8px;
+    alignment: start;
+    Btn { text: "適用"; primary: true; enabled: root.changed; clicked => { root.apply(); } }
+    Btn { text: "元に戻す"; enabled: root.changed; clicked => { root.revert(); } }
+    Text {
+        text: root.changed ? "未適用の変更があります" : "適用済み";
+        color: root.changed ? #e0a030 : Palette.foreground.with-alpha(0.6);
+        vertical-alignment: center;
+    }
+}
+
+// Arrow keys and Enter for a list; everything else bubbles up. The arrows are caught before
+// the focused child (e.g. the search box) can swallow them to move its cursor.
+export component NavScope inherits FocusScope {
+    callback nav(int);
+    callback enter();
+    capture-key-pressed(e) => {
+        if e.text == Key.UpArrow { root.nav(-1); return accept; }
+        if e.text == Key.DownArrow { root.nav(1); return accept; }
+        reject
+    }
+    key-pressed(e) => {
+        if e.text == Key.Return { root.enter(); return accept; }
+        reject
+    }
+}
+
+export struct Hint { key: string, what: string }
+
+export global Shell {
+    in-out property <int> current-tab;
+    in property <int> focus-token;
+    // Bumped by Ctrl+F; the list tabs move focus to their search box.
+    in-out property <int> find-token;
+    in property <string> status;
+    in property <string> errors;
+    in property <[Hint]> hints;
+    in property <[string]> tab-tips;
+    callback tab-selected(int);
+    callback clear-status();
+    callback escape();
+}
+
+// A list of items with fixed-height rows. Selection is by row; the parent maps rows to data.
+export component ItemList inherits Rectangle {
+    in property <[ListItem]> model;
+    in property <int> selected;
+    in property <string> choose-label: "選ぶ";
+    in property <bool> menu;
+    callback clicked(int);
+    callback double-clicked(int);
+    callback star-clicked(int);
+    callback menu-choose(int);
+    callback menu-pin(int);
+    callback menu-delete(int);
+    out property <length> row-height: 28px;
+
+    lv := ListView {
+        width: root.width;
+        height: root.height;
+        for it[i] in root.model: Rectangle {
+            height: root.row-height;
+            if it.header: Text {
+                x: 8px;
+                y: 8px;
+                text: it.text;
+                font-size: 11px;
+                font-weight: 700;
+                color: Palette.foreground.with-alpha(0.55);
+            }
+            if !it.header: Rectangle {
+                background: i == root.selected ? Palette.selection-background.with-alpha(0.45) : (ta.has-hover ? Palette.foreground.with-alpha(0.08) : transparent);
+                border-radius: 4px;
+                ta := TouchArea {
+                    clicked => { root.clicked(i); }
+                    double-clicked => { root.double-clicked(i); }
+                }
+                if root.menu: ContextMenuArea {
+                    Menu {
+                        MenuItem { title: root.choose-label; activated => { root.menu-choose(i); } }
+                        MenuItem { title: it.star == 1 ? "ピン留めを外す" : "ピン留めする"; activated => { root.menu-pin(i); } }
+                        MenuItem { title: "削除"; activated => { root.menu-delete(i); } }
+                    }
+                }
+                HorizontalLayout {
+                    padding-left: 4px;
+                    padding-right: 8px;
+                    spacing: 6px;
+                    if it.star >= 0: Rectangle {
+                        width: 24px;
+                        Text {
+                            text: it.star == 1 ? "★" : "☆";
+                            color: it.star == 1 ? #e0a030 : Palette.foreground.with-alpha(0.5);
+                            horizontal-alignment: center;
+                            vertical-alignment: center;
+                        }
+                        TouchArea { clicked => { root.star-clicked(i); } }
+                    }
+                    Text {
+                        text: it.text;
+                        overflow: elide;
+                        vertical-alignment: center;
+                        horizontal-stretch: 1;
+                        min-width: 0px;
+                        preferred-width: 0px;
+                    }
+                    Text {
+                        text: it.meta;
+                        overflow: elide;
+                        max-width: root.width * 0.4;
+                        font-size: 11px;
+                        color: Palette.foreground.with-alpha(0.55);
+                        vertical-alignment: center;
+                        horizontal-alignment: right;
+                    }
+                }
+            }
+        }
+    }
+
+    // Keep the selected row in view when it moves (keyboard navigation).
+    changed selected => {
+        if root.selected < 0 { return; }
+        if root.selected * root.row-height < -lv.content-y {
+            lv.content-y = -root.selected * root.row-height;
+        } else if (root.selected + 1) * root.row-height > -lv.content-y + lv.height {
+            lv.content-y = -((root.selected + 1) * root.row-height - lv.height);
+        }
+    }
+}

@@ -1,10 +1,11 @@
-use super::VelqitApp;
-use super::widgets::{confirm_button, empty_state, list_keys, list_row, preview, primary_button, snippet_meta};
+use super::text::{model_of, snippet_meta};
+use super::{State, with_state};
 use crate::model::{self, Snippet, Source};
-use eframe::egui::{self, RichText};
+use crate::{ListItem, MainWindow, Snip};
+use slint::ComponentHandle;
 
 #[derive(Clone, Copy, PartialEq)]
-pub(super) enum SnippetSort {
+pub enum SnippetSort {
     Name,
     Updated,
     MostUsed,
@@ -13,15 +14,6 @@ pub(super) enum SnippetSort {
 
 impl SnippetSort {
     const ALL: [SnippetSort; 4] = [SnippetSort::Name, SnippetSort::Updated, SnippetSort::MostUsed, SnippetSort::RecentlyUsed];
-
-    fn label(self) -> &'static str {
-        match self {
-            SnippetSort::Name => "名前順",
-            SnippetSort::Updated => "更新順",
-            SnippetSort::MostUsed => "よく使う順",
-            SnippetSort::RecentlyUsed => "最近使った順",
-        }
-    }
 
     /// The value the list is sorted by, shown at the right of each row.
     fn row_detail(self, s: &Snippet) -> String {
@@ -35,148 +27,146 @@ impl SnippetSort {
     }
 }
 
-impl VelqitApp {
-    /// Snippet list on the left; the selected snippet, editable, on the right.
-    pub(super) fn snippets_tab(&mut self, ui: &mut egui::Ui) {
-        if self.data.snippets.is_empty() {
-            let key = self.hotkey_for(super::Tab::Snippets).unwrap_or("ホットキー");
-            let body = format!("よく使う定型文を登録しておくと、{key} で開いて選び、Enter で貼り付けられます。\nクリップボード履歴の「スニペットにする」からも作れます。");
-            empty_state(ui, "スニペットはまだありません", &body);
-            ui.vertical_centered(|ui| {
-                ui.add_space(8.0);
-                if primary_button(ui, "＋ 新規スニペット").clicked() {
-                    self.add_snippet();
-                }
-            });
-            return;
-        }
-        let ctx = ui.ctx().clone();
-        let mut chosen = None;
-        let width = ui.available_width();
-        egui::Panel::left("snippet_list").resizable(true).default_size((width * 0.35).max(220.0)).show(ui, |ui| {
-            let search = ui.add(egui::TextEdit::singleline(&mut self.search).hint_text("名前・本文で検索…").desired_width(f32::INFINITY));
-            if std::mem::take(&mut self.focus_search) {
-                search.request_focus();
-            }
-            ui.horizontal(|ui| {
-                if ui.button("＋ 新規").clicked() {
-                    self.add_snippet();
-                }
-                let sort = &mut self.snippet_sort;
-                egui::ComboBox::from_id_salt("snippet_sort").selected_text(sort.label()).show_ui(ui, |ui| {
-                    for o in SnippetSort::ALL {
-                        ui.selectable_value(sort, o, o.label());
-                    }
-                });
-            });
-            ui.separator();
-
-            let items = self.snippet_items();
-            // The keyboard cursor and the opened snippet are the same thing.
-            match self.snippet_sel.and_then(|s| items.iter().position(|&i| i == s)) {
-                Some(row) => self.selected = row,
-                None => {
-                    self.selected = self.selected.min(items.len().saturating_sub(1));
-                    self.snippet_sel = items.get(self.selected).copied();
-                }
-            }
-            if search.has_focus() || !ctx.egui_wants_keyboard_input() {
-                let enter = list_keys(ui, &mut self.selected, items.len());
-                self.snippet_sel = items.get(self.selected).copied().or(self.snippet_sel);
-                if enter {
-                    chosen = self.snippet_sel;
-                }
-            }
-
-            egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
-                if items.is_empty() {
-                    ui.weak("一致するスニペットはありません。");
-                }
-                for (row, &i) in items.iter().enumerate() {
-                    let s = &self.data.snippets[i];
-                    let r = list_row(ui, self.snippet_sel == Some(i), s.name.as_str(), &self.snippet_sort.row_detail(s));
-                    if row == self.selected {
-                        r.scroll_to_me(None);
-                    }
-                    let r = r.on_hover_text(format!("{}\n\n{}", preview(&s.body, 2000), snippet_meta(s)));
-                    if r.double_clicked() {
-                        chosen = Some(i);
-                    } else if r.clicked() {
-                        self.snippet_sel = Some(i);
-                        self.confirm_delete = false;
-                    }
-                }
-            });
+pub fn setup(w: &MainWindow) {
+    let c = w.global::<Snip>();
+    c.on_nav(|d| {
+        with_state(|s| {
+            let Some(row) = s.snip_sel.and_then(|sel| s.snip_items.iter().position(|&i| i == sel)) else { return };
+            let last = s.snip_items.len().saturating_sub(1);
+            let row = if d < 0 { row.saturating_sub(1) } else { (row + 1).min(last) };
+            s.snip_select(s.snip_items.get(row).copied());
         });
+    });
+    c.on_enter(|| {
+        with_state(|s| {
+            if let Some(i) = s.snip_sel {
+                s.choose_snippet(i);
+            }
+        });
+    });
+    c.on_row_clicked(|row| {
+        with_state(|s| {
+            let sel = s.snip_items.get(row as usize).copied();
+            s.snip_select(sel);
+        });
+    });
+    c.on_row_double_clicked(|row| {
+        with_state(|s| {
+            if let Some(&i) = s.snip_items.get(row as usize) {
+                s.choose_snippet(i);
+            }
+        });
+    });
+    c.on_search_edited(|| {
+        with_state(|s| s.snip_refresh(false));
+    });
+    c.on_sort_changed(|i| {
+        with_state(|s| {
+            s.snip_sort = SnippetSort::ALL[(i.max(0) as usize).min(3)];
+            s.snip_refresh(false);
+        });
+    });
+    c.on_add(|| {
+        with_state(|s| {
+            s.data.snippets.push(Snippet::new("新しいスニペット".into(), String::new(), Source::default()));
+            s.snip_sel = Some(s.data.snippets.len() - 1);
+            s.win().global::<Snip>().set_search("".into());
+            s.dirty = true;
+            s.snip_refresh(true);
+            let c = s.win().global::<Snip>();
+            c.set_name_focus_token(c.get_name_focus_token() + 1);
+        });
+    });
+    c.on_choose(|| {
+        with_state(|s| {
+            if let Some(i) = s.snip_sel {
+                s.choose_snippet(i);
+            }
+        });
+    });
+    c.on_delete_snippet(|| {
+        with_state(|s| {
+            if let Some(i) = s.snip_sel.filter(|&i| i < s.data.snippets.len()) {
+                s.data.snippets.remove(i);
+                s.snip_sel = None;
+                s.dirty = true;
+                s.snip_refresh(true);
+            }
+        });
+    });
+    c.on_name_edited(|| {
+        with_state(|s| s.snip_edited());
+    });
+    c.on_body_edited(|| {
+        with_state(|s| s.snip_edited());
+    });
+}
 
-        egui::CentralPanel::default_margins().show(ui, |ui| self.snippet_detail(ui, &mut chosen));
-        if let Some(i) = chosen.filter(|&i| i < self.data.snippets.len()) {
-            self.choose_snippet(&ctx, i);
-        }
+impl State {
+    fn snip_select(&mut self, sel: Option<usize>) {
+        self.snip_sel = sel;
+        self.confirm_key += 1;
+        self.snip_refresh(true);
     }
 
-    fn snippet_items(&self) -> Vec<usize> {
-        let q = self.search.trim().to_lowercase();
+    fn snip_edited(&mut self) {
+        let Some(i) = self.snip_sel.filter(|&i| i < self.data.snippets.len()) else { return };
+        let c = self.win().global::<Snip>();
+        let (name, body) = (c.get_name().to_string(), c.get_body().to_string());
+        let s = &mut self.data.snippets[i];
+        if s.name != name || s.body != body {
+            s.name = name;
+            s.body = body;
+            s.updated = model::now();
+            self.dirty = true;
+        }
+        self.snip_refresh(false);
+    }
+
+    /// Rebuilds the list; with `load` also copies the selected snippet into the editor fields
+    /// (not while typing, or the cursor would jump).
+    pub fn snip_refresh(&mut self, load: bool) {
+        let q = self.win().global::<Snip>().get_search().trim().to_lowercase();
         let sn = &self.data.snippets;
         let mut items: Vec<usize> =
             (0..sn.len()).filter(|&i| q.is_empty() || sn[i].name.to_lowercase().contains(&q) || sn[i].body.to_lowercase().contains(&q)).collect();
-        match self.snippet_sort {
+        match self.snip_sort {
             SnippetSort::Name => items.sort_by_key(|&i| sn[i].name.to_lowercase()),
             SnippetSort::Updated => items.sort_by_key(|&i| std::cmp::Reverse(sn[i].updated)),
             SnippetSort::MostUsed => items.sort_by_key(|&i| (std::cmp::Reverse(sn[i].uses), std::cmp::Reverse(sn[i].last_used))),
             SnippetSort::RecentlyUsed => items.sort_by_key(|&i| std::cmp::Reverse(sn[i].last_used)),
         }
-        items
-    }
-
-    fn add_snippet(&mut self) {
-        self.data.snippets.push(Snippet::new("新しいスニペット".into(), String::new(), Source::default()));
-        self.snippet_sel = Some(self.data.snippets.len() - 1);
-        self.search.clear();
-        self.dirty = true;
-    }
-
-    fn snippet_detail(&mut self, ui: &mut egui::Ui, chosen: &mut Option<usize>) {
-        let Some(i) = self.snippet_sel.filter(|&i| i < self.data.snippets.len()) else {
-            empty_state(ui, "スニペットが選ばれていません", "左の一覧から選ぶと、ここで中身を編集できます。");
-            return;
-        };
+        // The opened snippet and the keyboard cursor are the same thing; default to the first row.
+        if self.snip_sel.is_none_or(|i| i >= sn.len() || (!items.contains(&i) && !items.is_empty() && load)) {
+            self.snip_sel = items.first().copied();
+        }
+        let rows: Vec<ListItem> = items
+            .iter()
+            .map(|&i| ListItem { text: sn[i].name.as_str().into(), meta: self.snip_sort.row_detail(&sn[i]).into(), star: -1, header: false })
+            .collect();
+        let sel_row = self.snip_sel.and_then(|s| items.iter().position(|&i| i == s)).map_or(-1, |r| r as i32);
+        let key = self.hotkey_for(super::Tab::Snippets).unwrap_or("ホットキー").to_string();
+        let sort_index = SnippetSort::ALL.iter().position(|&s| s == self.snip_sort).unwrap_or(0) as i32;
         let choose = self.choose_label();
-        let mut delete = false;
-        let mut changed = false;
-        let s = &mut self.data.snippets[i];
-
-        ui.horizontal(|ui| {
-            ui.weak("名前");
-            let name = egui::TextEdit::singleline(&mut s.name).font(egui::TextStyle::Heading).desired_width(f32::INFINITY);
-            changed |= ui.add(name).changed();
-        });
-        ui.horizontal(|ui| {
-            if primary_button(ui, choose).clicked() {
-                *chosen = Some(i);
+        let c = self.win().global::<Snip>();
+        c.set_rows(model_of(rows));
+        c.set_selected(sel_row);
+        c.set_sort_index(sort_index);
+        c.set_choose_label(choose.into());
+        c.set_has_snippets(!sn.is_empty());
+        c.set_empty_body(format!("よく使う定型文を登録しておくと、{key} で開いて選び、Enter で貼り付けられます。\nクリップボード履歴の「スニペットにする」からも作れます。").into());
+        c.set_select_key(self.confirm_key);
+        match self.snip_sel.filter(|&i| i < sn.len()) {
+            Some(i) => {
+                c.set_has_detail(true);
+                c.set_meta(snippet_meta(&sn[i]).into());
+                if load {
+                    c.set_name(sn[i].name.as_str().into());
+                    c.set_body(sn[i].body.as_str().into());
+                }
             }
-            ui.separator();
-            delete = confirm_button(ui, &mut self.confirm_delete, "削除", "本当に削除する");
-        });
-        ui.weak(snippet_meta(s).replace('\n', " ・ "));
-        ui.separator();
-        ui.label(RichText::new("本文").weak());
-        egui::ScrollArea::vertical().show(ui, |ui| {
-            let edit = egui::TextEdit::multiline(&mut s.body)
-                .hint_text("貼り付ける内容")
-                .desired_width(f32::INFINITY)
-                .desired_rows(16)
-                .code_editor();
-            changed |= ui.add(edit).changed();
-        });
-        if changed {
-            s.updated = model::now();
-            self.dirty = true;
+            None => c.set_has_detail(false),
         }
-        if delete {
-            self.data.snippets.remove(i);
-            self.snippet_sel = None;
-            self.dirty = true;
-        }
+        self.snip_items = items;
     }
 }

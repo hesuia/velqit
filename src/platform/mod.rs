@@ -10,6 +10,10 @@ mod other;
 #[cfg(not(windows))]
 pub use self::other::*;
 
+/// Called from background threads after they queue something for the UI thread.
+/// The UI layer decides what it does (Slint: `invoke_from_event_loop`).
+pub type Waker = std::sync::Arc<dyn Fn() + Send + Sync>;
+
 #[cfg_attr(not(windows), allow(dead_code))]
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum HotkeyAction {
