@@ -74,28 +74,18 @@ component Detail inherits VerticalLayout {
         }
         if !Clip.editing: HorizontalLayout {
             spacing: 6px;
+            alignment: start;
             Btn { text: Clip.choose-label; primary: true; clicked => { Clip.choose(); } }
             Chip { text: Clip.pinned ? "★ ピン留め中" : "☆ ピン留め"; checked: Clip.pinned; clicked => { Clip.toggle-pin(); } }
-            Rectangle { horizontal-stretch: 1; }
-            DangerButton { text: "削除"; clicked => { Clip.delete-entry(); } }
-        }
-        if !Clip.editing && Clip.is-text: HorizontalLayout {
-            spacing: 6px;
-            alignment: start;
-            Btn { text: "編集"; clicked => { Clip.start-edit(); } }
-            Btn { text: "スニペットにする"; clicked => { Clip.to-snippet(); } }
-            Btn { text: "メモにする"; clicked => { Clip.to-note(); } }
+            if Clip.is-text: Btn { text: "編集"; clicked => { Clip.start-edit(); } }
         }
         VerticalLayout {
             spacing: 2px;
-            for kv in Clip.meta: HorizontalLayout {
+            for kv[i] in Clip.meta: HorizontalLayout {
                 spacing: 10px;
-                Dim { text: kv.k; width: 70px; }
-                Text { text: kv.v; overflow: elide; horizontal-stretch: 1; min-width: 0px; preferred-width: 0px; font-size: 12px; }
-            }
-            if Clip.can-filter-app: HorizontalLayout {
-                alignment: start;
-                Btn { text: "この元だけ表示"; clicked => { Clip.filter-app(); } }
+                Dim { text: kv.k; width: 70px; vertical-alignment: center; }
+                Text { text: kv.v; overflow: elide; vertical-alignment: center; horizontal-stretch: 1; min-width: 0px; preferred-width: 0px; font-size: 12px; }
+                if i == 0 && Clip.can-filter-app: Btn { text: "この元だけ表示"; height: 24px; clicked => { Clip.filter-app(); } }
             }
         }
         if Clip.editing: TextEdit {
@@ -112,6 +102,14 @@ component Detail inherits VerticalLayout {
                 Btn { text: "これに戻す"; clicked => { Clip.revert(); } }
             }
             if Clip.original != "": TextEdit { text: Clip.original; read-only: true; height: 70px; }
+        }
+        if !Clip.editing: HorizontalLayout {
+            spacing: 6px;
+            if Clip.is-text: Dim { text: "このテキストを"; vertical-alignment: center; }
+            if Clip.is-text: Btn { text: "スニペットにする"; clicked => { Clip.to-snippet(); } }
+            if Clip.is-text: Btn { text: "メモにする"; clicked => { Clip.to-note(); } }
+            Rectangle { horizontal-stretch: 1; }
+            ConfirmButton { text: "削除"; key: Clip.select-key; confirmed => { Clip.delete-entry(); } }
         }
     }
 }
