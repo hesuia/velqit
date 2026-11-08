@@ -1,22 +1,45 @@
 use super::text::{model_of, one_line, preview, strings};
 use super::{State, Tab, with_state};
-use crate::content::Content;
-use crate::model::{self, ClipKind, Snippet, TypeSel};
+use crate::model::{self, ClipKind, Snippet};
 use crate::{Clip, KV, ListItem, MainWindow};
 use slint::ComponentHandle;
 
-/// The type chips above the list, in display order.
-const TYPE_CHIPS: [(&str, TypeSel); 5] = [
-    ("URL", TypeSel::Content(Content::Url)),
-    ("メール", TypeSel::Content(Content::Email)),
-    ("色", TypeSel::Content(Content::Color)),
-    ("パス", TypeSel::Content(Content::Path)),
-    ("ファイル", TypeSel::Kind(ClipKind::Files)),
+/// Entries of the filter menu: (label, search token). `type:` and `in:` hold one value each.
+const TYPE_ENTRIES: [(&str, &str); 8] = [
+    ("URL", "type:url"),
+    ("メールアドレス", "type:mail"),
+    ("カラーコード", "type:color"),
+    ("ファイルパス", "type:path"),
+    ("IPアドレス", "type:ip"),
+    ("数値", "type:num"),
+    ("ファイル", "type:file"),
+    ("テキスト", "type:text"),
 ];
+const PERIOD_ENTRIES: [(&str, &str); 3] = [("今日", "in:today"), ("7日以内", "in:week"), ("30日以内", "in:month")];
+const STATE_ENTRIES: [(&str, &str); 2] = [("ピン留めのみ", "is:pin"), ("編集済みのみ", "is:edited")];
+/// How many source apps the filter menu lists.
+const MENU_APPS: usize = 12;
+
+/// Source apps in the history with their entry counts, most frequent first.
+fn top_apps(history: &[model::ClipEntry]) -> Vec<(String, usize)> {
+    let mut map = std::collections::BTreeMap::<&str, usize>::new();
+    for e in history.iter().filter(|e| !e.source.app.is_empty()) {
+        *map.entry(e.source.app.as_str()).or_default() += 1;
+    }
+    let mut v: Vec<(String, usize)> = map.into_iter().map(|(a, n)| (a.to_string(), n)).collect();
+    v.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+    v.truncate(MENU_APPS);
+    v
+}
+
+/// Menu labels, marked with a dot when their token is in the search.
+fn menu_labels(query: &str, entries: &[(&str, &str)]) -> Vec<String> {
+    let words: Vec<String> = query.split_whitespace().map(str::to_lowercase).collect();
+    entries.iter().map(|(l, t)| if words.iter().any(|w| *w == t.to_lowercase()) { format!("● {l}") } else { l.to_string() }).collect()
+}
 
 pub fn setup(w: &MainWindow) {
     let c = w.global::<Clip>();
-    c.set_type_chips(strings(TYPE_CHIPS.map(|(l, _)| l)));
     c.on_nav(|d| {
         with_state(|s| {
             let last = s.clip_items.len().saturating_sub(1);
@@ -67,27 +90,22 @@ pub fn setup(w: &MainWindow) {
             s.clip_refresh();
         });
     });
-    c.on_type_clicked(|i| {
+    c.on_filter_pick(|group, idx| {
         with_state(|s| {
-            let sel = TYPE_CHIPS.get(i.max(0) as usize).map(|&(_, t)| t);
-            s.clip_filter.ty = if s.clip_filter.ty == sel { None } else { sel };
-            s.clip_sel = 0;
-            s.clip_refresh();
-        });
-    });
-    c.on_pin_clicked(|| {
-        with_state(|s| {
-            s.clip_filter.pinned_only = !s.clip_filter.pinned_only;
-            s.clip_sel = 0;
-            s.clip_refresh();
+            let idx = idx.max(0) as usize;
+            let (token, exclusive) = match group {
+                0 => (TYPE_ENTRIES.get(idx).map(|e| e.1.to_string()), Some("type:")),
+                1 => (top_apps(&s.data.history).get(idx).map(|(a, _)| format!("app:{a}")), Some("app:")),
+                2 => (PERIOD_ENTRIES.get(idx).map(|e| e.1.to_string()), Some("in:")),
+                _ => (STATE_ENTRIES.get(idx).map(|e| e.1.to_string()), None),
+            };
+            if let Some(token) = token {
+                s.clip_set_query(model::toggle_token(&s.clip_filter.query, &token, exclusive));
+            }
         });
     });
     c.on_clear_filters(|| {
-        with_state(|s| {
-            s.clip_filter = model::ClipFilter { query: s.clip_filter.query.clone(), ..Default::default() };
-            s.clip_sel = 0;
-            s.clip_refresh();
-        });
+        with_state(|s| s.clip_set_query(model::strip_tokens(&s.clip_filter.query)));
     });
     c.on_clear_unpinned(|| {
         with_state(|s| {
@@ -222,12 +240,7 @@ pub fn setup(w: &MainWindow) {
         with_state(|s| {
             if let Some(i) = s.clip_current() {
                 let token = format!("app:{}", s.data.history[i].source.app);
-                let q = s.clip_filter.query.trim();
-                s.clip_filter.query = if q.is_empty() { token } else { format!("{q} {token}") };
-                let query = s.clip_filter.query.clone();
-                s.win().global::<Clip>().set_search(query.into());
-                s.clip_sel = 0;
-                s.clip_refresh();
+                s.clip_set_query(model::toggle_token(&s.clip_filter.query, &token, Some("app:")));
             }
         });
     });
@@ -270,6 +283,14 @@ impl State {
         self.clip_refresh();
     }
 
+    /// Replaces the search text (also shown in the search box) and refreshes the list.
+    fn clip_set_query(&mut self, query: String) {
+        self.win().global::<Clip>().set_search(query.as_str().into());
+        self.clip_filter.query = query;
+        self.clip_sel = 0;
+        self.clip_refresh();
+    }
+
     /// Search, filters, the history list and the detail pane.
     pub fn clip_refresh(&mut self) {
         let now = model::now();
@@ -306,8 +327,6 @@ impl State {
         self.clip_rows = map;
 
         let f = &self.clip_filter;
-        let type_index = TYPE_CHIPS.iter().position(|&(_, t)| Some(t) == f.ty).map_or(-1, |p| p as i32);
-
         let current = items.get(self.clip_sel).copied();
         self.clip_items = items;
         // An edit belongs to the entry it started on; drop it if the selection moved away.
@@ -318,7 +337,6 @@ impl State {
 
         let count = format!("{} / {} 件", self.clip_items.len(), self.data.history.len());
         let choose = self.choose_label();
-        let (filter_active, pinned_only) = (f.is_active(), f.pinned_only);
         let can_filter_app = current.is_some_and(|i| {
             let app = &history[i].source.app;
             !app.is_empty() && !f.query.to_lowercase().split_whitespace().any(|w| w.strip_prefix("app:").is_some_and(|a| app.to_lowercase().contains(a)))
@@ -328,9 +346,17 @@ impl State {
         c.set_selected(sel_row);
         c.set_count(count.into());
         c.set_choose_label(choose.into());
-        c.set_type_index(type_index);
-        c.set_pinned_only(pinned_only);
-        c.set_filter_active(filter_active);
+        c.set_type_entries(strings(menu_labels(&f.query, &TYPE_ENTRIES)));
+        let apps = top_apps(history);
+        let app_tokens: Vec<_> = apps.iter().map(|(a, _)| (a.as_str(), format!("app:{a}"))).collect();
+        let app_entries: Vec<_> = app_tokens.iter().map(|(a, t)| (*a, t.as_str())).collect();
+        let mut app_labels = menu_labels(&f.query, &app_entries);
+        for (l, (_, n)) in app_labels.iter_mut().zip(&apps) {
+            *l = format!("{l}（{n}）");
+        }
+        c.set_app_entries(strings(app_labels));
+        c.set_period_entries(strings(menu_labels(&f.query, &PERIOD_ENTRIES)));
+        c.set_state_entries(strings(menu_labels(&f.query, &STATE_ENTRIES)));
         c.set_select_key(self.confirm_key);
         c.set_editing(self.clip_edit.is_some());
 

@@ -9,10 +9,10 @@ export global Clip {
     in property <string> choose-label: "貼り付け";
     in property <string> search-hint: "検索…  type: app: in: is: で絞り込み";
     // filters
-    in property <[string]> type-chips;
-    in property <int> type-index: -1;
-    in-out property <bool> pinned-only;
-    in property <bool> filter-active;
+    in property <[string]> type-entries;
+    in property <[string]> app-entries;
+    in property <[string]> period-entries;
+    in property <[string]> state-entries;
     // detail
     in property <bool> has-detail;
     in property <string> detail-title;
@@ -36,8 +36,7 @@ export global Clip {
     callback menu-pin(int);
     callback menu-delete(int);
     callback search-edited();
-    callback type-clicked(int);
-    callback pin-clicked;
+    callback filter-pick(int, int);
     callback clear-filters();
     callback clear-unpinned();
     callback choose();
@@ -127,16 +126,31 @@ component Detail inherits VerticalLayout {
     }
 }
 
-component Filters inherits Rectangle {
-    height: 28px;
-    clip: true;
-    HorizontalLayout {
-        spacing: 4px;
-        alignment: start;
-        for t[i] in Clip.type-chips: Chip { text: t; compact: true; checked: Clip.type-index == i; clicked => { Clip.type-clicked(i); } }
-        Chip { text: "ピン"; compact: true; checked: Clip.pinned-only; clicked => { Clip.pin-clicked(); } }
-        if Clip.filter-active: Chip { text: "×"; compact: true; clicked => { Clip.clear-filters(); } }
+// The "絞り込み" button: a menu that puts `type:` / `app:` / `in:` / `is:` tokens into the search.
+component FilterMenu inherits Rectangle {
+    width: btn.preferred-width;
+    cm := ContextMenuArea {
+        Menu {
+            Menu {
+                title: "種類";
+                for t[i] in Clip.type-entries: MenuItem { title: t; activated => { Clip.filter-pick(0, i); } }
+            }
+            Menu {
+                title: "コピー元";
+                for a[i] in Clip.app-entries: MenuItem { title: a; activated => { Clip.filter-pick(1, i); } }
+            }
+            Menu {
+                title: "期間";
+                for p[i] in Clip.period-entries: MenuItem { title: p; activated => { Clip.filter-pick(2, i); } }
+            }
+            Menu {
+                title: "状態";
+                for st[i] in Clip.state-entries: MenuItem { title: st; activated => { Clip.filter-pick(3, i); } }
+            }
+            MenuItem { title: "絞り込みを解除"; activated => { Clip.clear-filters(); } }
+        }
     }
+    btn := Btn { text: "絞り込み ▾"; clicked => { cm.show({ x: 0px, y: root.height }); } }
 }
 
 component ListPane inherits NavScope {
@@ -152,12 +166,15 @@ component ListPane inherits NavScope {
     enter => { Clip.enter(); }
     VerticalLayout {
     spacing: 6px;
-    search := LineEdit {
-        placeholder-text: Clip.search-hint;
-        text <=> Clip.search;
-        edited => { Clip.search-edited(); }
+    HorizontalLayout {
+        spacing: 6px;
+        search := LineEdit {
+            placeholder-text: Clip.search-hint;
+            text <=> Clip.search;
+            edited => { Clip.search-edited(); }
+        }
+        FilterMenu { }
     }
-    Filters { }
     Rectangle { height: 1px; background: Palette.border; }
     if Clip.rows.length == 0: EmptyState {
         title: Clip.count == "0 / 0 件" ? "履歴はまだありません" : "条件に合う履歴はありません";

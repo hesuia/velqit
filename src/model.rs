@@ -236,10 +236,6 @@ impl TypeSel {
 pub struct ClipFilter {
     /// Matched case-insensitively against the text and the source window title.
     pub query: String,
-    /// Type chip.
-    pub ty: Option<TypeSel>,
-    /// Pin chip.
-    pub pinned_only: bool,
 }
 
 /// A search string split into its tokens and the remaining free text.
@@ -286,18 +282,37 @@ impl Parsed {
     }
 }
 
-impl ClipFilter {
-    /// True when a chip narrows the list.
-    pub fn is_active(&self) -> bool {
-        self.ty.is_some() || self.pinned_only
-    }
+/// True when `word` is a filter token (`type:url`, ...) rather than free text.
+pub fn is_filter_token(word: &str) -> bool {
+    Parsed::new(word).text.is_empty()
+}
 
+/// Toggles `token` in `query`: removes it when present, otherwise appends it after dropping
+/// every token that starts with `exclusive` (one value per group, e.g. a single `type:`).
+pub fn toggle_token(query: &str, token: &str, exclusive: Option<&str>) -> String {
+    let on = query.split_whitespace().any(|w| w.eq_ignore_ascii_case(token));
+    let mut words: Vec<&str> = query
+        .split_whitespace()
+        .filter(|w| !w.eq_ignore_ascii_case(token) && !exclusive.is_some_and(|p| w.to_lowercase().starts_with(p)))
+        .collect();
+    if !on {
+        words.push(token);
+    }
+    words.join(" ")
+}
+
+/// `query` without its filter tokens.
+pub fn strip_tokens(query: &str) -> String {
+    query.split_whitespace().filter(|w| !is_filter_token(w)).collect::<Vec<_>>().join(" ")
+}
+
+impl ClipFilter {
     pub fn matches(&self, e: &ClipEntry, now: u64) -> bool {
         let p = Parsed::new(&self.query);
-        if self.ty.into_iter().chain(p.ty).any(|t| !t.matches(e))
+        if p.ty.is_some_and(|t| !t.matches(e))
             || p.app.as_ref().is_some_and(|a| !e.source.app.to_lowercase().contains(a.as_str()))
             || e.time < p.period.since(now)
-            || ((self.pinned_only || p.pinned) && !e.pinned)
+            || (p.pinned && !e.pinned)
             || (p.edited && e.edited.is_none())
         {
             return false;
@@ -701,24 +716,22 @@ mod tests {
         assert_eq!(f(q("docs")), [true, false]);
         assert_eq!(f(q("type:file")), [false, true]);
         assert_eq!(f(q("type:file docs")), [false, false]);
-        assert_eq!(f(ClipFilter { ty: Some(TypeSel::Kind(ClipKind::Files)), ..Default::default() }), [false, true]);
-        assert_eq!(f(ClipFilter { ty: Some(TypeSel::Kind(ClipKind::Files)), query: "type:text".into(), ..Default::default() }), [false, false]);
         assert_eq!(f(q("app:chrome")), [true, false]);
         assert_eq!(f(q("APP:Chrome.exe")), [true, false]);
         assert_eq!(f(q("in:week")), [true, false]);
         assert_eq!(f(q("is:pin")), [false, true]);
         assert_eq!(f(q("is:edited")), [false, false]);
-        assert_eq!(f(ClipFilter { pinned_only: true, ..Default::default() }), [false, true]);
         // Unknown tokens are plain text.
         assert_eq!(f(q("type:bogus")), [false, false]);
         let mut u = ClipEntry::new(ClipKind::Text, "https://example.com".into(), Source::default());
         u.time = t;
         let url = q("type:url");
         assert_eq!([&a, &b, &u].map(|e| url.matches(e, t)), [false, false, true]);
-        let chip = ClipFilter { ty: Some(TypeSel::Content(crate::content::Content::Url)), ..Default::default() };
-        assert_eq!([&a, &b, &u].map(|e| chip.matches(e, t)), [false, false, true]);
-        assert!(!q("x").is_active());
-        assert!(ClipFilter { pinned_only: true, ..Default::default() }.is_active());
+        assert_eq!(toggle_token("foo", "type:url", Some("type:")), "foo type:url");
+        assert_eq!(toggle_token("foo type:url", "type:mail", Some("type:")), "foo type:mail");
+        assert_eq!(toggle_token("foo TYPE:URL", "type:url", Some("type:")), "foo");
+        assert_eq!(toggle_token("is:pin", "is:edited", None), "is:pin is:edited");
+        assert_eq!(strip_tokens("foo is:pin bar type:bogus in:week"), "foo bar type:bogus");
     }
 
     #[test]
