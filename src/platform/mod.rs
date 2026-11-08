@@ -27,5 +27,8 @@ pub enum HotkeyAction {
 pub enum Event {
     Hotkey(HotkeyAction),
     TrayOpen,
+    /// Tray menu: toggle pausing of key remapping / clipboard recording.
+    TrayToggleRemap,
+    TrayToggleClip,
     TrayQuit,
 }

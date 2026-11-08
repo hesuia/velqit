@@ -72,6 +72,9 @@ pub struct Engine {
     active: Vec<Option<Active>>,
     /// Logical key state: physical events we let through plus our `Out` events.
     down: Vec<bool>,
+    /// While paused, keys pass through untouched (except ones already being remapped,
+    /// which finish normally so no output stays stuck).
+    paused: bool,
 }
 
 fn mod_bits(m: Mods) -> u8 {
@@ -127,6 +130,7 @@ impl Engine {
             prefix_used: vec![false; 256],
             active: (0..256).map(|_| None).collect(),
             down: vec![false; 256],
+            paused: false,
         }
     }
 
@@ -144,6 +148,14 @@ impl Engine {
         errors
     }
 
+    pub fn set_paused(&mut self, paused: bool) {
+        self.paused = paused;
+    }
+
+    pub fn paused(&self) -> bool {
+        self.paused
+    }
+
     /// Records an `Out` event of ours as it passes through the hook.
     pub fn observe(&mut self, vk: u16, down: bool) {
         self.down[vk as usize & 0xFF] = down;
@@ -153,6 +165,10 @@ impl Engine {
     /// asks for the given actions to be injected.
     pub fn handle(&mut self, vk: u16, down: bool) -> Option<Vec<Action>> {
         let i = vk as usize & 0xFF;
+        if self.paused && self.active[i].is_none() && !self.prefix_held[i] {
+            self.down[i] = down;
+            return None;
+        }
         let result = if down { self.key_down(i) } else { self.key_up(i) };
         if result.is_none() {
             self.down[i] = down;
@@ -300,6 +316,23 @@ mod tests {
         assert_eq!(e.handle(0x14, true), Some(vec![Out(LCTRL, true)]));
         assert_eq!(e.handle(0x14, false), Some(vec![Out(LCTRL, false)]));
         assert_eq!(e.handle(H, true), None);
+    }
+
+    #[test]
+    fn paused_passes_through_but_finishes_held_keys() {
+        let mut e = engine(&[("CapsLock", "LCtrl"), ("Henkan+H", "Left")]);
+        e.set_paused(true);
+        assert_eq!(e.handle(0x14, true), None);
+        assert_eq!(e.handle(0x14, false), None);
+        assert_eq!(e.handle(HENKAN, true), None);
+        assert_eq!(e.handle(H, true), None);
+        e.handle(H, false);
+        e.handle(HENKAN, false);
+        e.set_paused(false);
+        // A key pressed before pausing still releases its remapped output.
+        assert_eq!(e.handle(0x14, true), Some(vec![Out(LCTRL, true)]));
+        e.set_paused(true);
+        assert_eq!(e.handle(0x14, false), Some(vec![Out(LCTRL, false)]));
     }
 
     #[test]

@@ -16,6 +16,8 @@ impl Platform {
         vec!["このOSではホットキーとキーリマップは未対応です".into()]
     }
 
+    pub fn set_remap_paused(&self, _paused: bool) {}
+
     pub fn paste_to_previous(&self, _cursor_back: usize) {}
 
     pub fn start_capture(&self) {}
