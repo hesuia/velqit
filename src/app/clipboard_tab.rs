@@ -141,6 +141,25 @@ pub fn setup(w: &MainWindow) {
             s.refresh_shell();
         });
     });
+    c.on_save_edit_new(|| {
+        with_state(|s| {
+            if let Some(i) = s.clip_current() {
+                let text = s.win().global::<Clip>().get_edit_text().to_string();
+                let (kind, source) = (s.data.history[i].kind, s.data.history[i].source.clone());
+                s.data.push_item(kind, text, source);
+                s.dirty = true;
+                s.set_status("新しい項目として保存しました");
+            }
+            s.clip_edit = None;
+            s.clip_refresh();
+            // The new (or moved) entry is history[0]; select it if the filters let it show.
+            if let Some(p) = s.clip_items.iter().position(|&h| h == 0) {
+                s.clip_sel = p;
+                s.clip_refresh();
+            }
+            s.refresh_shell();
+        });
+    });
     c.on_cancel_edit(|| {
         with_state(|s| {
             s.clip_edit = None;
@@ -151,21 +170,19 @@ pub fn setup(w: &MainWindow) {
     c.set_transform_options(strings(crate::format::ALL.iter().map(|t| t.label())));
     c.on_transform(|idx| {
         with_state(|s| {
-            let (Some(i), Some(t)) = (s.clip_current(), usize::try_from(idx).ok().and_then(|n| crate::format::ALL.get(n))) else {
-                return;
-            };
-            if s.data.history[i].kind != ClipKind::Text {
+            let Some(t) = usize::try_from(idx).ok().and_then(|n| crate::format::ALL.get(n)) else { return };
+            if s.clip_edit.is_none() {
                 return;
             }
-            let out = t.apply(&s.data.history[i].text);
-            if out == s.data.history[i].text {
+            let g = s.win().global::<Clip>();
+            let text = g.get_edit_text().to_string();
+            let out = t.apply(&text);
+            if out == text {
                 s.set_status("変化はありませんでした");
-                return;
+            } else {
+                g.set_edit_text(out.into());
+                s.set_status(format!("整形しました: {}（保存するまで反映されません）", t.label()));
             }
-            s.data.history[i].edit(out);
-            s.dirty = true;
-            s.clip_refresh();
-            s.set_status(format!("整形しました: {}（「これに戻す」で元に戻せます）", t.label()));
         });
     });
     c.on_revert(|| {

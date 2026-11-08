@@ -50,6 +50,7 @@ export global Clip {
     callback delete-entry();
     callback start-edit();
     callback save-edit();
+    callback save-edit-new();
     callback cancel-edit();
     callback revert();
     callback transform(int);
@@ -72,7 +73,21 @@ component Detail inherits VerticalLayout {
             alignment: start;
             Text { text: "編集中"; color: #e0a030; vertical-alignment: center; }
             Btn { text: "保存"; primary: true; clicked => { Clip.save-edit(); } }
+            Btn { text: "新規項目として保存"; clicked => { Clip.save-edit-new(); } }
             Btn { text: "キャンセル"; clicked => { Clip.cancel-edit(); } }
+        }
+        if Clip.editing: HorizontalLayout {
+            spacing: 6px;
+            alignment: start;
+            Dim { text: "整形"; vertical-alignment: center; }
+            ComboBox {
+                model: Clip.transform-options;
+                current-index: -1;
+                min-width: 0px;
+                preferred-width: 240px;
+                selected => { Clip.transform(self.current-index); self.current-index = -1; }
+            }
+            Dim { text: "（編集中のテキストに適用）"; vertical-alignment: center; }
         }
         if !Clip.editing: HorizontalLayout {
             spacing: 6px;
@@ -80,14 +95,6 @@ component Detail inherits VerticalLayout {
             Btn { text: Clip.choose-label; primary: true; clicked => { Clip.choose(); } }
             Chip { text: Clip.pinned ? "★ ピン留め中" : "☆ ピン留め"; checked: Clip.pinned; clicked => { Clip.toggle-pin(); } }
             if Clip.is-text: Btn { text: "編集"; clicked => { Clip.start-edit(); } }
-            if Clip.is-text: Dim { text: "整形"; vertical-alignment: center; }
-            if Clip.is-text: ComboBox {
-                model: Clip.transform-options;
-                current-index: -1;
-                min-width: 0px;
-                preferred-width: 200px;
-                selected => { Clip.transform(self.current-index); self.current-index = -1; }
-            }
         }
         VerticalLayout {
             spacing: 2px;
