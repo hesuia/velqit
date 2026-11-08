@@ -6,6 +6,9 @@ export global Clip {
     in-out property <int> selected: -1;
     in property <string> count;
     in-out property <string> search;
+    // Rust moves the text cursor here (byte offset) when `cursor-token` changes.
+    in property <int> cursor-pos;
+    in property <int> cursor-token;
     in property <string> choose-label: "貼り付け";
     in property <string> search-hint: "検索…  [ を入力で絞り込み";
     // filters
@@ -130,6 +133,8 @@ component ListPane inherits NavScope {
     changed token => { search.focus(); }
     in property <int> find: Shell.find-token;
     changed find => { search.focus(); }
+    in property <int> cursor-token: Clip.cursor-token;
+    changed cursor-token => { search.focus(); search.set-selection-offsets(Clip.cursor-pos, Clip.cursor-pos); }
     // Back to the list after an edit ends, so the arrow keys and shortcuts keep working.
     in property <bool> editing: Clip.editing;
     changed editing => { if !self.editing { search.focus(); } }

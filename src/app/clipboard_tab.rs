@@ -312,7 +312,11 @@ impl State {
     fn clip_set_query(&mut self, query: String) {
         self.clip_sugg_off = false;
         self.clip_sugg_sel = 0;
-        self.win().global::<Clip>().set_search(query.as_str().into());
+        let c = self.win().global::<Clip>();
+        c.set_search(query.as_str().into());
+        // Put the cursor at the end, where the next word or the value goes.
+        c.set_cursor_pos(query.len() as i32);
+        c.set_cursor_token(c.get_cursor_token() + 1);
         self.clip_filter.query = query;
         self.clip_sel = 0;
         self.clip_refresh();
