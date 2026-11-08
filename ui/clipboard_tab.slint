@@ -134,39 +134,45 @@ component Detail inherits VerticalLayout {
     }
 }
 
-component Filters inherits HorizontalLayout {
+component Filters inherits VerticalLayout {
     spacing: 6px;
-    ComboBox {
-        min-width: 0px;
-        preferred-width: 0px;
-        horizontal-stretch: 1;
-        model: Clip.kind-options;
-        current-index: Clip.kind-index;
-        selected => { Clip.filter-changed(0, self.current-index); }
+    HorizontalLayout {
+        spacing: 6px;
+        ComboBox {
+            min-width: 0px;
+            preferred-width: 0px;
+            horizontal-stretch: 1;
+            model: Clip.kind-options;
+            current-index: Clip.kind-index;
+            selected => { Clip.filter-changed(0, self.current-index); }
+        }
+        ComboBox {
+            min-width: 0px;
+            preferred-width: 0px;
+            horizontal-stretch: 1;
+            model: Clip.content-options;
+            current-index: Clip.content-index;
+            selected => { Clip.filter-changed(3, self.current-index); }
+        }
     }
-    ComboBox {
-        min-width: 0px;
-        preferred-width: 0px;
-        horizontal-stretch: 1;
-        model: Clip.content-options;
-        current-index: Clip.content-index;
-        selected => { Clip.filter-changed(3, self.current-index); }
-    }
-    ComboBox {
-        min-width: 0px;
-        preferred-width: 0px;
-        horizontal-stretch: 1;
-        model: Clip.app-options;
-        current-index: Clip.app-index;
-        selected => { Clip.filter-changed(1, self.current-index); }
-    }
-    ComboBox {
-        min-width: 0px;
-        preferred-width: 0px;
-        horizontal-stretch: 1;
-        model: Clip.period-options;
-        current-index: Clip.period-index;
-        selected => { Clip.filter-changed(2, self.current-index); }
+    HorizontalLayout {
+        spacing: 6px;
+        ComboBox {
+            min-width: 0px;
+            preferred-width: 0px;
+            horizontal-stretch: 1;
+            model: Clip.app-options;
+            current-index: Clip.app-index;
+            selected => { Clip.filter-changed(1, self.current-index); }
+        }
+        ComboBox {
+            min-width: 0px;
+            preferred-width: 0px;
+            horizontal-stretch: 1;
+            model: Clip.period-options;
+            current-index: Clip.period-index;
+            selected => { Clip.filter-changed(2, self.current-index); }
+        }
     }
 }
 
