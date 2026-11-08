@@ -40,7 +40,7 @@ Development happens in WSL; the Windows build is cross-compiled and run on the W
 The main session runs on Sonnet with Opus as advisor (`.claude/settings.json`). The subagents in `.claude/agents/` run on Haiku; delegating to them is standing instruction, no need to ask:
 
 - Codebase searches go to subagents, not the main session: `search` for "where / how does X work" exploration, `grep` for every definition and call site of a symbol. Only Read a file directly when you are about to edit it and already know where.
-- Tests and checks go to `audit`: after editing and before committing, run `audit` (`cargo test`, `cargo clippy` on both targets, diff review). It runs in its own worktree (`isolation: worktree`; pass `isolation: "worktree"` explicitly if spawning it some other way) and copies the pending changes there, so it never touches the working tree. Don't run `cargo test` / `cargo clippy` in the main session.
+- Tests and checks go to `audit`: after editing and before committing, run `audit` (`cargo test`, `cargo clippy` on both targets, diff review). It runs in the working tree (no worktree) and only reports, so don't edit files while it runs. Don't run `cargo test` / `cargo clippy` in the main session.
 - Exceptions: `cargo build` for `/windows-test`, and quick one-off commands whose output you need in full.
 
 ## Conventions
