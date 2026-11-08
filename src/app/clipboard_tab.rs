@@ -1,14 +1,22 @@
-use super::text::{app_label, model_of, one_line, preview, strings};
+use super::text::{model_of, one_line, preview, strings};
 use super::{State, Tab, with_state};
 use crate::content::Content;
-use crate::model::{self, ClipKind, Period, Snippet};
+use crate::model::{self, ClipKind, Snippet, TypeSel};
 use crate::{Clip, KV, ListItem, MainWindow};
 use slint::ComponentHandle;
 
+/// The type chips above the list, in display order.
+const TYPE_CHIPS: [(&str, TypeSel); 5] = [
+    ("URL", TypeSel::Content(Content::Url)),
+    ("メール", TypeSel::Content(Content::Email)),
+    ("色", TypeSel::Content(Content::Color)),
+    ("パス", TypeSel::Content(Content::Path)),
+    ("ファイル", TypeSel::Kind(ClipKind::Files)),
+];
+
 pub fn setup(w: &MainWindow) {
     let c = w.global::<Clip>();
-    c.set_content_options(strings(std::iter::once("すべての内容").chain(Content::ALL.map(Content::label))));
-    c.set_period_options(strings(Period::ALL.map(Period::label)));
+    c.set_type_chips(strings(TYPE_CHIPS.map(|(l, _)| l)));
     c.on_nav(|d| {
         with_state(|s| {
             let last = s.clip_items.len().saturating_sub(1);
@@ -59,28 +67,17 @@ pub fn setup(w: &MainWindow) {
             s.clip_refresh();
         });
     });
-    c.on_filter_changed(|which, idx| {
+    c.on_type_clicked(|i| {
         with_state(|s| {
-            let idx = idx.max(0) as usize;
-            match which {
-                0 => s.clip_filter.kind = [None, Some(ClipKind::Text), Some(ClipKind::Files)].get(idx).copied().flatten(),
-                1 => {
-                    let apps = s.data.history_apps();
-                    s.clip_filter.app = idx.checked_sub(1).and_then(|i| apps.get(i)).map(|(a, _)| a.clone());
-                }
-                3 => s.clip_filter.content = idx.checked_sub(1).and_then(|i| Content::ALL.get(i)).copied(),
-                _ => s.clip_filter.period = Period::ALL.get(idx).copied().unwrap_or_default(),
-            }
+            let sel = TYPE_CHIPS.get(i.max(0) as usize).map(|&(_, t)| t);
+            s.clip_filter.ty = if s.clip_filter.ty == sel { None } else { sel };
             s.clip_sel = 0;
             s.clip_refresh();
         });
     });
-    c.on_filters_toggled(|| {
+    c.on_pin_clicked(|| {
         with_state(|s| {
-            let w = s.win().clone_strong();
-            let c = w.global::<Clip>();
-            s.clip_filter.pinned_only = c.get_pinned_only();
-            s.clip_filter.edited_only = c.get_edited_only();
+            s.clip_filter.pinned_only = !s.clip_filter.pinned_only;
             s.clip_sel = 0;
             s.clip_refresh();
         });
@@ -224,7 +221,11 @@ pub fn setup(w: &MainWindow) {
     c.on_filter_app(|| {
         with_state(|s| {
             if let Some(i) = s.clip_current() {
-                s.clip_filter.app = Some(s.data.history[i].source.app.clone());
+                let token = format!("app:{}", s.data.history[i].source.app);
+                let q = s.clip_filter.query.trim();
+                s.clip_filter.query = if q.is_empty() { token } else { format!("{q} {token}") };
+                let query = s.clip_filter.query.clone();
+                s.win().global::<Clip>().set_search(query.into());
                 s.clip_sel = 0;
                 s.clip_refresh();
             }
@@ -304,18 +305,8 @@ impl State {
         }
         self.clip_rows = map;
 
-        let apps = self.data.history_apps();
         let f = &self.clip_filter;
-        let mut app_options = vec!["すべてのコピー元".to_string()];
-        app_options.extend(apps.iter().map(|(a, n)| format!("{}（{n}）", app_label(a))));
-        let app_index = f.app.as_ref().and_then(|a| apps.iter().position(|(x, _)| x == a)).map_or(0, |p| p as i32 + 1);
-        let kind_index = match f.kind {
-            None => 0,
-            Some(ClipKind::Text) => 1,
-            Some(ClipKind::Files) => 2,
-        };
-        let content_index = f.content.and_then(|c| Content::ALL.iter().position(|&x| x == c)).map_or(0, |p| p as i32 + 1);
-        let period_index = Period::ALL.iter().position(|&p| p == f.period).unwrap_or(0) as i32;
+        let type_index = TYPE_CHIPS.iter().position(|&(_, t)| Some(t) == f.ty).map_or(-1, |p| p as i32);
 
         let current = items.get(self.clip_sel).copied();
         self.clip_items = items;
@@ -327,20 +318,18 @@ impl State {
 
         let count = format!("{} / {} 件", self.clip_items.len(), self.data.history.len());
         let choose = self.choose_label();
-        let (filter_active, pinned_only, edited_only) = (f.is_active(), f.pinned_only, f.edited_only);
-        let can_filter_app = current.is_some_and(|i| f.app.as_ref() != Some(&history[i].source.app));
+        let (filter_active, pinned_only) = (f.is_active(), f.pinned_only);
+        let can_filter_app = current.is_some_and(|i| {
+            let app = &history[i].source.app;
+            !app.is_empty() && !f.query.to_lowercase().split_whitespace().any(|w| w.strip_prefix("app:").is_some_and(|a| app.to_lowercase().contains(a)))
+        });
         let c = self.win().global::<Clip>();
         c.set_rows(model_of(rows));
         c.set_selected(sel_row);
         c.set_count(count.into());
         c.set_choose_label(choose.into());
-        c.set_app_options(strings(app_options));
-        c.set_app_index(app_index);
-        c.set_kind_index(kind_index);
-        c.set_content_index(content_index);
-        c.set_period_index(period_index);
+        c.set_type_index(type_index);
         c.set_pinned_only(pinned_only);
-        c.set_edited_only(edited_only);
         c.set_filter_active(filter_active);
         c.set_select_key(self.confirm_key);
         c.set_editing(self.clip_edit.is_some());

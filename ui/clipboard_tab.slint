@@ -7,18 +7,11 @@ export global Clip {
     in property <string> count;
     in-out property <string> search;
     in property <string> choose-label: "貼り付け";
-    in property <string> search-hint: "本文・ウィンドウ名で検索…";
+    in property <string> search-hint: "検索…  type: app: in: is: で絞り込み";
     // filters
-    in property <[string]> kind-options: ["すべての種類", "テキスト", "ファイル"];
-    in property <int> kind-index;
-    in property <[string]> content-options;
-    in property <int> content-index;
-    in property <[string]> app-options;
-    in property <int> app-index;
-    in property <[string]> period-options: ["全期間", "今日", "7日以内", "30日以内"];
-    in property <int> period-index;
+    in property <[string]> type-chips;
+    in property <int> type-index: -1;
     in-out property <bool> pinned-only;
-    in-out property <bool> edited-only;
     in property <bool> filter-active;
     // detail
     in property <bool> has-detail;
@@ -43,8 +36,8 @@ export global Clip {
     callback menu-pin(int);
     callback menu-delete(int);
     callback search-edited();
-    callback filter-changed(int, int);
-    callback filters-toggled();
+    callback type-clicked(int);
+    callback pin-clicked;
     callback clear-filters();
     callback clear-unpinned();
     callback choose();
@@ -134,45 +127,15 @@ component Detail inherits VerticalLayout {
     }
 }
 
-component Filters inherits VerticalLayout {
-    spacing: 6px;
+component Filters inherits Rectangle {
+    height: 28px;
+    clip: true;
     HorizontalLayout {
-        spacing: 6px;
-        ComboBox {
-            min-width: 0px;
-            preferred-width: 0px;
-            horizontal-stretch: 1;
-            model: Clip.kind-options;
-            current-index: Clip.kind-index;
-            selected => { Clip.filter-changed(0, self.current-index); }
-        }
-        ComboBox {
-            min-width: 0px;
-            preferred-width: 0px;
-            horizontal-stretch: 1;
-            model: Clip.content-options;
-            current-index: Clip.content-index;
-            selected => { Clip.filter-changed(3, self.current-index); }
-        }
-    }
-    HorizontalLayout {
-        spacing: 6px;
-        ComboBox {
-            min-width: 0px;
-            preferred-width: 0px;
-            horizontal-stretch: 1;
-            model: Clip.app-options;
-            current-index: Clip.app-index;
-            selected => { Clip.filter-changed(1, self.current-index); }
-        }
-        ComboBox {
-            min-width: 0px;
-            preferred-width: 0px;
-            horizontal-stretch: 1;
-            model: Clip.period-options;
-            current-index: Clip.period-index;
-            selected => { Clip.filter-changed(2, self.current-index); }
-        }
+        spacing: 4px;
+        alignment: start;
+        for t[i] in Clip.type-chips: Chip { text: t; compact: true; checked: Clip.type-index == i; clicked => { Clip.type-clicked(i); } }
+        Chip { text: "ピン"; compact: true; checked: Clip.pinned-only; clicked => { Clip.pin-clicked(); } }
+        if Clip.filter-active: Chip { text: "×"; compact: true; clicked => { Clip.clear-filters(); } }
     }
 }
 
@@ -195,13 +158,6 @@ component ListPane inherits NavScope {
         edited => { Clip.search-edited(); }
     }
     Filters { }
-    HorizontalLayout {
-        spacing: 12px;
-        alignment: start;
-        CheckBox { text: "ピンのみ"; checked <=> Clip.pinned-only; toggled => { Clip.filters-toggled(); } }
-        CheckBox { text: "編集済みのみ"; checked <=> Clip.edited-only; toggled => { Clip.filters-toggled(); } }
-        Btn { text: "× 解除"; visible: Clip.filter-active; clicked => { Clip.clear-filters(); } }
-    }
     Rectangle { height: 1px; background: Palette.border; }
     if Clip.rows.length == 0: EmptyState {
         title: Clip.count == "0 / 0 件" ? "履歴はまだありません" : "条件に合う履歴はありません";

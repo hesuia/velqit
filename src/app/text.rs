@@ -29,14 +29,6 @@ pub fn preview(text: &str, max: usize) -> String {
     }
 }
 
-/// `chrome.exe` -> `chrome`; empty -> "不明".
-pub fn app_label(app: &str) -> String {
-    match app {
-        "" => "不明".into(),
-        a => a.strip_suffix(".exe").unwrap_or(a).to_string(),
-    }
-}
-
 pub fn snippet_meta(s: &Snippet) -> String {
     let mut v = vec![format!("作成: {}", model::datetime(s.created)), format!("更新: {}", model::datetime(s.updated))];
     v.push(match s.uses {
