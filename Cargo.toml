@@ -38,3 +38,11 @@ i-slint-core = { path = "vendor/i-slint-core" }
 [profile.release]
 lto = true
 strip = true
+
+# Quicker builds for checking changes on Windows: `cargo build --profile fast --target x86_64-pc-windows-gnu`.
+# Same optimisation level as release, but no LTO and parallel codegen; the exe is a bit larger.
+[profile.fast]
+inherits = "release"
+lto = false
+codegen-units = 16
+incremental = true
