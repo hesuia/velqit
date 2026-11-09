@@ -96,7 +96,7 @@ fn read_clip(clip: &mut arboard::Clipboard) -> Option<Read> {
 pub fn spawn_watcher(tx: Sender<ClipItem>, wake: crate::platform::Waker) {
     let (wake_tx, wake_rx) = crossbeam_channel::bounded(1);
     let _ = WAKE.set(wake_tx);
-    let idle = Duration::from_millis(if cfg!(windows) { 5000 } else { 400 });
+    let idle = crate::platform::CLIPBOARD_IDLE_POLL;
     std::thread::spawn(move || {
         let mut clip = None;
         let mut last = String::new();

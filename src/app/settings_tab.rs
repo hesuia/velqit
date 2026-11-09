@@ -6,7 +6,7 @@ use slint::ComponentHandle;
 
 pub fn setup(w: &MainWindow) {
     let c = w.global::<SettingsTab>();
-    c.set_autostart_supported(cfg!(windows));
+    c.set_autostart_supported(platform::AUTOSTART_SUPPORTED);
     c.on_hk_edited(|| {
         with_state(|s| {
             let w = s.win().clone_strong();

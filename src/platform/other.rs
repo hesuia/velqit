@@ -40,7 +40,12 @@ pub fn clipboard_source() -> Source {
     Source::default()
 }
 
-pub fn reapply_raw_input_fix() {}
+pub const AUTOSTART_SUPPORTED: bool = false;
+
+/// Nothing reports clipboard changes here yet, so the watcher polls.
+pub const CLIPBOARD_IDLE_POLL: std::time::Duration = std::time::Duration::from_millis(400);
+
+pub fn window_created() {}
 
 pub fn begin_window_drag(_hit: i32) {}
 

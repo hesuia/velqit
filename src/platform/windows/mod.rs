@@ -1,0 +1,217 @@
+//! Win32 backend. A dedicated thread owns the low-level keyboard hook, the registered
+//! hotkeys and the tray icon window, and runs their message loop.
+
+mod autostart;
+mod clipboard_owner;
+mod hook;
+mod hotkey;
+mod tray;
+mod window;
+
+pub use autostart::{autostart_enabled, set_autostart};
+pub use clipboard_owner::{clipboard_is_sensitive, clipboard_source};
+pub use window::{begin_window_drag, foreground_is_own, raise_main_window};
+
+use super::{Event, HotkeyAction, Waker};
+use crate::model::Settings;
+use crate::remap::{Action, Engine};
+use crossbeam_channel::Sender;
+use hook::{CAPTURE, Capture, ENGINE, send};
+use hotkey::{HOTKEY_ERRORS, PENDING_HOTKEYS};
+use std::sync::atomic::{AtomicIsize, AtomicU32, Ordering};
+use std::sync::OnceLock;
+use std::time::Duration;
+use tray::{TRAY_HWND, tray_data};
+use windows::Win32::Foundation::*;
+use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::System::Threading::{CreateMutexW, GetCurrentThreadId};
+use windows::Win32::UI::Input::KeyboardAndMouse::*;
+use windows::Win32::UI::Shell::*;
+use windows::Win32::UI::WindowsAndMessaging::*;
+use windows::core::w;
+
+const WM_APPLY_HOTKEYS: u32 = WM_APP + 1;
+
+static PREV_WINDOW: AtomicIsize = AtomicIsize::new(0);
+static EVENTS: OnceLock<(Sender<Event>, Waker)> = OnceLock::new();
+
+pub struct Platform {
+    thread_id: AtomicU32,
+}
+
+pub(super) fn emit(ev: Event) {
+    if let Some((tx, wake)) = EVENTS.get() {
+        let _ = tx.send(ev);
+        wake();
+    }
+}
+
+impl Platform {
+    /// Must be called on the main thread after the event loop has been created.
+    pub fn start(wake: Waker, tx: Sender<Event>) -> Self {
+        let _ = EVENTS.set((tx, wake));
+        window::unregister_raw_input();
+        let (id_tx, id_rx) = std::sync::mpsc::channel();
+        std::thread::Builder::new()
+            .name("velqit-platform".into())
+            .spawn(move || unsafe { platform_thread(id_tx) })
+            .expect("spawn platform thread");
+        let thread_id = id_rx.recv().unwrap_or(0);
+        Platform { thread_id: AtomicU32::new(thread_id) }
+    }
+
+    pub fn set_remap_paused(&self, paused: bool) {
+        ENGINE.lock().unwrap().get_or_insert_with(Engine::new).set_paused(paused);
+    }
+
+    pub fn apply(&self, settings: &Settings) -> Vec<String> {
+        let mut errors = ENGINE.lock().unwrap().get_or_insert_with(Engine::new).set_rules(&settings.remaps);
+
+        let hk = &settings.hotkeys;
+        *PENDING_HOTKEYS.lock().unwrap() = vec![
+            (HotkeyAction::Clipboard, hk.clipboard.clone()),
+            (HotkeyAction::Snippets, hk.snippets.clone()),
+            (HotkeyAction::NewNote, hk.new_note.clone()),
+        ];
+        // Hotkeys belong to the thread that registers them, so let the platform thread do it
+        // and wait briefly for its result.
+        HOTKEY_ERRORS.lock().unwrap().clear();
+        let tid = self.thread_id.load(Ordering::Relaxed);
+        unsafe {
+            let _ = PostThreadMessageW(tid, WM_APPLY_HOTKEYS, WPARAM(0), LPARAM(0));
+        }
+        for _ in 0..50 {
+            if PENDING_HOTKEYS.lock().unwrap().is_empty() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        errors.extend(HOTKEY_ERRORS.lock().unwrap().drain(..));
+        errors
+    }
+
+    /// Switches back to the window that was active before our hotkey, and sends Ctrl+V.
+    pub fn paste_to_previous(&self, cursor_back: usize) {
+        let prev = PREV_WINDOW.load(Ordering::Relaxed);
+        std::thread::spawn(move || unsafe {
+            std::thread::sleep(Duration::from_millis(120));
+            if prev != 0 {
+                let _ = SetForegroundWindow(HWND(prev as _));
+                std::thread::sleep(Duration::from_millis(80));
+            }
+            let v = b'V' as u16;
+            send(&[
+                Action::Temp(VK_LCONTROL.0, true),
+                Action::Temp(v, true),
+                Action::Temp(v, false),
+                Action::Temp(VK_LCONTROL.0, false),
+            ]);
+            if cursor_back > 0 {
+                // Let the target finish pasting before the caret moves.
+                std::thread::sleep(Duration::from_millis(120));
+                let left: Vec<Action> = (0..cursor_back)
+                    .flat_map(|_| [Action::Temp(VK_LEFT.0, true), Action::Temp(VK_LEFT.0, false)])
+                    .collect();
+                send(&left);
+            }
+        });
+    }
+
+    pub fn start_capture(&self) {
+        *CAPTURE.lock().unwrap() = Some(Capture::default());
+    }
+
+    pub fn cancel_capture(&self) {
+        *CAPTURE.lock().unwrap() = None;
+    }
+
+    /// Returns the recorded keys once every captured key has been released.
+    pub fn poll_capture(&self) -> Option<Vec<u16>> {
+        let mut cap = CAPTURE.lock().unwrap();
+        if cap.as_ref().is_some_and(|c| c.done) {
+            return cap.take().map(|c| c.keys);
+        }
+        None
+    }
+
+    pub fn shutdown(&self) {
+        unsafe {
+            let hwnd = TRAY_HWND.load(Ordering::Relaxed);
+            if hwnd != 0 {
+                let nid = tray_data(HWND(hwnd as _));
+                let _ = Shell_NotifyIconW(NIM_DELETE, &nid);
+            }
+            let _ = PostThreadMessageW(self.thread_id.load(Ordering::Relaxed), WM_QUIT, WPARAM(0), LPARAM(0));
+        }
+    }
+}
+
+/// Returns false if another instance is already running.
+pub fn ensure_single_instance() -> bool {
+    unsafe {
+        // Intentionally leaked: the mutex must live as long as the process.
+        let _ = CreateMutexW(None, true, w!("Local\\velqit-single-instance"));
+        GetLastError() != ERROR_ALREADY_EXISTS
+    }
+}
+
+/// Whether the OS can start velqit at login (a registry Run key).
+pub const AUTOSTART_SUPPORTED: bool = true;
+
+/// How long the clipboard watcher sleeps between polls when nothing wakes it: the platform thread
+/// reports every change (`WM_CLIPBOARDUPDATE`), so polling is only a safety net.
+pub const CLIPBOARD_IDLE_POLL: std::time::Duration = std::time::Duration::from_millis(5000);
+
+/// Call after creating or showing a window: winit may register raw input once more.
+pub fn window_created() {
+    window::unregister_raw_input();
+}
+
+unsafe fn platform_thread(id_tx: std::sync::mpsc::Sender<u32>) {
+    unsafe {
+        // Make sure the thread has a message queue before anyone posts to it.
+        let mut msg = MSG::default();
+        let _ = PeekMessageW(&mut msg, None, WM_USER, WM_USER, PM_NOREMOVE);
+        let _ = id_tx.send(GetCurrentThreadId());
+
+        let module = GetModuleHandleW(None).ok().map(HINSTANCE::from);
+        let hook = SetWindowsHookExW(WH_KEYBOARD_LL, Some(hook::keyboard_hook), module, 0);
+        if hook.is_err() {
+            eprintln!("keyboard hook failed: {hook:?}");
+        }
+        let fg_hook = windows::Win32::UI::Accessibility::SetWinEventHook(
+            windows::Win32::UI::WindowsAndMessaging::EVENT_SYSTEM_FOREGROUND,
+            windows::Win32::UI::WindowsAndMessaging::EVENT_SYSTEM_FOREGROUND,
+            None,
+            Some(window::foreground_changed),
+            0,
+            0,
+            windows::Win32::UI::WindowsAndMessaging::WINEVENT_OUTOFCONTEXT,
+        );
+        let _tray = tray::create_tray();
+        let mut registered = Vec::new();
+
+        while GetMessageW(&mut msg, None, 0, 0).as_bool() {
+            match msg.message {
+                WM_HOTKEY => {
+                    PREV_WINDOW.store(GetForegroundWindow().0 as isize, Ordering::Relaxed);
+                    let action = match msg.wParam.0 {
+                        1 => HotkeyAction::Clipboard,
+                        2 => HotkeyAction::Snippets,
+                        _ => HotkeyAction::NewNote,
+                    };
+                    emit(Event::Hotkey(action));
+                }
+                WM_APPLY_HOTKEYS => hotkey::register_hotkeys(&mut registered),
+                _ => {
+                    let _ = TranslateMessage(&msg);
+                    DispatchMessageW(&msg);
+                }
+            }
+        }
+        if let Ok(h) = hook {
+            let _ = UnhookWindowsHookEx(h);
+        }
+        let _ = windows::Win32::UI::Accessibility::UnhookWinEvent(fg_hook);
+    }
+}

@@ -357,7 +357,7 @@ impl State {
         // Only a later switch away counts; the raise may not have taken effect yet.
         self.was_active = platform::foreground_is_own() == Some(true);
         // winit may re-register raw input when a window is created, which silences the keyboard hook.
-        platform::reapply_raw_input_fix();
+        platform::window_created();
     }
 
     /// Called when the foreground window changes. Hides the window once another application takes
