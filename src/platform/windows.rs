@@ -286,9 +286,15 @@ pub fn ensure_single_instance() -> bool {
 /// Starts a native move/resize drag of the foreground window (ours, since the user just clicked it).
 /// `hit` is a Win32 hit-test code: 2 = caption (move), 10..=17 = the resize edges and corners.
 pub fn begin_window_drag(hit: i32) {
-    use windows::Win32::UI::WindowsAndMessaging::{GetCursorPos, GetForegroundWindow, PostMessageW, WM_NCLBUTTONDOWN};
+    use windows::Win32::UI::WindowsAndMessaging::{GetCursorPos, GetForegroundWindow, GetWindowThreadProcessId, PostMessageW, WM_NCLBUTTONDOWN};
     unsafe {
         let hwnd = GetForegroundWindow();
+        // Focus may have moved since the click; never start a drag on another application's window.
+        let mut pid = 0u32;
+        GetWindowThreadProcessId(hwnd, Some(&mut pid));
+        if hwnd.is_invalid() || pid != std::process::id() {
+            return;
+        }
         let mut pt = POINT::default();
         let _ = GetCursorPos(&mut pt);
         // The move/size loop needs the screen position of the click in lParam (as winit's drag_window does).
