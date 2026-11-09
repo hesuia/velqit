@@ -31,4 +31,6 @@ pub enum Event {
     TrayToggleRemap,
     TrayToggleClip,
     TrayQuit,
+    /// The foreground window changed; `own` is true when it belongs to this process.
+    ForegroundChanged { own: bool },
 }

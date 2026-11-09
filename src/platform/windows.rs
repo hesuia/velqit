@@ -562,6 +562,26 @@ unsafe fn register_hotkeys(registered: &mut Vec<i32>) {
     }
 }
 
+/// WinEvent callback: reports foreground window changes (no polling needed). Runs on the platform
+/// thread through its message loop.
+unsafe extern "system" fn foreground_changed(
+    _hook: windows::Win32::UI::Accessibility::HWINEVENTHOOK,
+    _event: u32,
+    hwnd: HWND,
+    _object: i32,
+    _child: i32,
+    _thread: u32,
+    _time: u32,
+) {
+    use windows::Win32::UI::WindowsAndMessaging::GetWindowThreadProcessId;
+    if hwnd.is_invalid() {
+        return;
+    }
+    let mut pid = 0u32;
+    unsafe { GetWindowThreadProcessId(hwnd, Some(&mut pid)) };
+    emit(Event::ForegroundChanged { own: pid == std::process::id() });
+}
+
 unsafe fn platform_thread(id_tx: std::sync::mpsc::Sender<u32>) {
     unsafe {
         // Make sure the thread has a message queue before anyone posts to it.
@@ -574,6 +594,15 @@ unsafe fn platform_thread(id_tx: std::sync::mpsc::Sender<u32>) {
         if hook.is_err() {
             eprintln!("keyboard hook failed: {hook:?}");
         }
+        let fg_hook = windows::Win32::UI::Accessibility::SetWinEventHook(
+            windows::Win32::UI::WindowsAndMessaging::EVENT_SYSTEM_FOREGROUND,
+            windows::Win32::UI::WindowsAndMessaging::EVENT_SYSTEM_FOREGROUND,
+            None,
+            Some(foreground_changed),
+            0,
+            0,
+            windows::Win32::UI::WindowsAndMessaging::WINEVENT_OUTOFCONTEXT,
+        );
         let _tray = create_tray();
         let mut registered = Vec::new();
 
@@ -598,6 +627,7 @@ unsafe fn platform_thread(id_tx: std::sync::mpsc::Sender<u32>) {
         if let Ok(h) = hook {
             let _ = UnhookWindowsHookEx(h);
         }
+        let _ = windows::Win32::UI::Accessibility::UnhookWinEvent(fg_hook);
     }
 }
 
