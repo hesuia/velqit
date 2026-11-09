@@ -11,6 +11,7 @@ velqit: clipboard history, snippets, notes and key remapping in one tray app (Ru
 Development happens in WSL; the Windows build is cross-compiled and run on the Windows host.
 
 - Check both targets (keep clippy at 0 warnings on both): `cargo clippy` and `cargo clippy --target x86_64-pc-windows-gnu`
+- Format: `cargo fmt` (`rustfmt.toml`: width 160, `use_small_heuristics = "Max"`, matching the existing style). Run it after editing Rust, before `audit`; do not hand it to `audit`, which never edits. Tables that should stay hand-aligned (e.g. `KEYS` in `keys.rs`) carry `#[rustfmt::skip]`.
 - Unit tests (run natively): `cargo test`
 - Windows exe: `cargo build --release --target x86_64-pc-windows-gnu` (~2 min with LTO; `target/x86_64-pc-windows-gnu/release/velqit.exe`). Use `--profile fast` (no LTO, ~5 s incremental; `target/x86_64-pc-windows-gnu/fast/velqit.exe`) for exes the user only tests, and `--release` for real use / handover and for measuring memory or speed.
 - Run it on Windows by copying the exe under `/mnt/c/Users/Public/velqit-test/` — see `/windows-test`.
@@ -18,7 +19,7 @@ Development happens in WSL; the Windows build is cross-compiled and run on the W
 ## Architecture
 
 - `src/remap.rs` is the OS-independent remap engine (pure state machine, unit-tested). Platform code only feeds it key events and sends back the returned `Action`s. Add remap behavior and tests here, not in the backend.
-- `src/platform/windows.rs` owns one thread with the low-level keyboard hook, `RegisterHotKey` and the tray window. `platform/other.rs` is the stub for non-Windows; keep both APIs identical.
+- `src/platform/windows/` owns one thread (`mod.rs`) with the low-level keyboard hook (`hook.rs`), `RegisterHotKey` (`hotkey.rs`) and the tray window (`tray.rs`); `window.rs`, `clipboard_owner.rs` and `autostart.rs` hold the rest. `platform/other.rs` is the stub for non-Windows. `platform/mod.rs` re-exports an explicit list from whichever backend is active, so both must provide exactly those items.
 - `src/keys.rs` key names use Windows virtual-key codes; other backends must translate.
 - `ui/*.slint` is the UI: `main.slint` (window, tab bar, hint/status bar), `common.slint` (shared pieces: `Section`, `ItemList`, `ConfirmButton`, `ApplyBar`, `Chip`, ...), one `*_tab.slint` per tab, `note_window.slint`. Each tab keeps its state and callbacks in a `global` (`Clip`, `Snip`, `Notes`, `Remap`, `DataTab`, `SettingsTab`, `Shell`). Keep the layout consistent: list on the left, chosen item on the right with its main action first (filled) and delete last; settings in titled `Section`s with a one-line description.
 - `src/app/` is the Rust side: `mod.rs` has `State` (all UI state, in a thread-local reached via `with_state`), the event pump and window lifecycle; one `*_tab.rs` per tab with `setup` (registers callbacks once) and `*_refresh` (pushes data into the globals); `markdown.rs` turns note text into preview blocks; `text.rs` has formatting helpers.
