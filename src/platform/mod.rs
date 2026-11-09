@@ -13,8 +13,8 @@ use self::other as backend;
 // The contract every backend must fulfil. Listing it explicitly (instead of a glob) means a missing
 // or renamed item fails to compile on that target, and backend internals do not leak out.
 pub use backend::{
-    AUTOSTART_SUPPORTED, CLIPBOARD_IDLE_POLL, Platform, autostart_enabled, begin_window_drag, clipboard_is_sensitive,
-    clipboard_source, ensure_single_instance, foreground_is_own, raise_main_window, set_autostart, window_created,
+    AUTOSTART_SUPPORTED, CLIPBOARD_IDLE_POLL, Platform, autostart_enabled, begin_window_drag, clipboard_is_sensitive, clipboard_source, ensure_single_instance,
+    foreground_is_own, raise_main_window, set_autostart, window_created,
 };
 
 /// Called from background threads after they queue something for the UI thread.
@@ -39,5 +39,7 @@ pub enum Event {
     TrayToggleClip,
     TrayQuit,
     /// The foreground window changed; `own` is true when it belongs to this process.
-    ForegroundChanged { own: bool },
+    ForegroundChanged {
+        own: bool,
+    },
 }

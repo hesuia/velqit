@@ -1,8 +1,8 @@
 use super::text::{model_of, note_title, strings};
 use super::{State, with_state};
+use crate::clipboard;
 use crate::model::{self, Period};
 use crate::{ListItem, MainWindow, Notes};
-use crate::clipboard;
 use slint::ComponentHandle;
 
 pub fn setup(w: &MainWindow) {

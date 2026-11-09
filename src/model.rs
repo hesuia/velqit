@@ -5,10 +5,7 @@ use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 pub fn now() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_secs())
-        .unwrap_or(0)
+    SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
 }
 
 #[derive(Clone, Copy, Default, PartialEq, Eq, Debug, Serialize, Deserialize)]
@@ -270,11 +267,7 @@ pub struct Hotkeys {
 
 impl Default for Hotkeys {
     fn default() -> Self {
-        Self {
-            clipboard: "Ctrl+Alt+V".into(),
-            snippets: "Ctrl+Alt+S".into(),
-            new_note: "Ctrl+Alt+N".into(),
-        }
+        Self { clipboard: "Ctrl+Alt+V".into(), snippets: "Ctrl+Alt+S".into(), new_note: "Ctrl+Alt+N".into() }
     }
 }
 
@@ -328,9 +321,7 @@ pub struct Data {
 
 impl Data {
     pub fn dir() -> PathBuf {
-        directories::ProjectDirs::from("", "", "velqit")
-            .map(|d| d.data_dir().to_path_buf())
-            .unwrap_or_else(|| PathBuf::from("."))
+        directories::ProjectDirs::from("", "", "velqit").map(|d| d.data_dir().to_path_buf()).unwrap_or_else(|| PathBuf::from("."))
     }
 
     fn path() -> PathBuf {
@@ -480,12 +471,7 @@ impl Data {
                 n.starts_with("data-") && n.ends_with(".json")
             })
             .map(|f| Backup {
-                time: f
-                    .metadata()
-                    .and_then(|m| m.modified())
-                    .ok()
-                    .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
-                    .map_or(0, |d| d.as_secs()),
+                time: f.metadata().and_then(|m| m.modified()).ok().and_then(|t| t.duration_since(UNIX_EPOCH).ok()).map_or(0, |d| d.as_secs()),
                 path: f.path(),
             })
             .collect();

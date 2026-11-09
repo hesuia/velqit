@@ -78,22 +78,9 @@ unsafe extern "system" fn tray_wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lpa
 pub(super) unsafe fn create_tray() -> Option<HWND> {
     unsafe {
         let instance: HINSTANCE = GetModuleHandleW(None).ok()?.into();
-        let class = WNDCLASSW {
-            lpfnWndProc: Some(tray_wndproc),
-            hInstance: instance,
-            lpszClassName: w!("VelqitTray"),
-            ..Default::default()
-        };
+        let class = WNDCLASSW { lpfnWndProc: Some(tray_wndproc), hInstance: instance, lpszClassName: w!("VelqitTray"), ..Default::default() };
         RegisterClassW(&class);
-        let hwnd = CreateWindowExW(
-            WINDOW_EX_STYLE(0),
-            w!("VelqitTray"),
-            w!("velqit"),
-            WINDOW_STYLE(0),
-            0, 0, 0, 0,
-            None, None, Some(instance), None,
-        )
-        .ok()?;
+        let hwnd = CreateWindowExW(WINDOW_EX_STYLE(0), w!("VelqitTray"), w!("velqit"), WINDOW_STYLE(0), 0, 0, 0, 0, None, None, Some(instance), None).ok()?;
         let nid = tray_data(hwnd);
         if !Shell_NotifyIconW(NIM_ADD, &nid).as_bool() {
             return None;

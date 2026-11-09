@@ -85,7 +85,6 @@ pub fn raise_main_window() {
     }
 }
 
-
 /// WinEvent callback: reports foreground window changes (no polling needed). Runs on the platform
 /// thread through its message loop.
 pub(super) unsafe extern "system" fn foreground_changed(

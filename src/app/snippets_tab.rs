@@ -154,7 +154,10 @@ impl State {
         c.set_sort_index(sort_index);
         c.set_choose_label(choose.into());
         c.set_has_snippets(!sn.is_empty());
-        c.set_empty_body(format!("よく使う定型文を登録しておくと、{key} で開いて選び、Enter で貼り付けられます。\nクリップボード履歴の「スニペットにする」からも作れます。").into());
+        c.set_empty_body(
+            format!("よく使う定型文を登録しておくと、{key} で開いて選び、Enter で貼り付けられます。\nクリップボード履歴の「スニペットにする」からも作れます。")
+                .into(),
+        );
         c.set_select_key(self.confirm_key);
         match self.snip_sel.filter(|&i| i < sn.len()) {
             Some(i) => {

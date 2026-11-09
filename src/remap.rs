@@ -21,12 +21,7 @@ const SHIFT: u8 = 4;
 const WIN: u8 = 8;
 
 /// Left/right virtual-key codes for each modifier bit.
-const MOD_VKS: [(u8, [u16; 2]); 4] = [
-    (CTRL, [0xA2, 0xA3]),
-    (ALT, [0xA4, 0xA5]),
-    (SHIFT, [0xA0, 0xA1]),
-    (WIN, [0x5B, 0x5C]),
-];
+const MOD_VKS: [(u8, [u16; 2]); 4] = [(CTRL, [0xA2, 0xA3]), (ALT, [0xA4, 0xA5]), (SHIFT, [0xA0, 0xA1]), (WIN, [0x5B, 0x5C])];
 
 /// An unassigned key code, tapped before releasing Alt/Win so that the release doesn't
 /// open the menu bar or the Start menu.
@@ -225,10 +220,7 @@ impl Engine {
     }
 
     fn held_mods(&self) -> u8 {
-        MOD_VKS
-            .iter()
-            .filter(|(_, vks)| vks.iter().any(|&vk| self.down[vk as usize]))
-            .fold(0, |acc, (bit, _)| acc | bit)
+        MOD_VKS.iter().filter(|(_, vks)| vks.iter().any(|&vk| self.down[vk as usize])).fold(0, |acc, (bit, _)| acc | bit)
     }
 
     /// The most specific rule for `vk` whose conditions are met.
@@ -304,8 +296,7 @@ mod tests {
 
     fn engine(rules: &[(&str, &str)]) -> Engine {
         let mut e = Engine::new();
-        let rules: Vec<RemapRule> =
-            rules.iter().map(|(f, t)| RemapRule { enabled: true, from: f.to_string(), to: t.to_string() }).collect();
+        let rules: Vec<RemapRule> = rules.iter().map(|(f, t)| RemapRule { enabled: true, from: f.to_string(), to: t.to_string() }).collect();
         assert!(e.set_rules(&rules).is_empty());
         e
     }
@@ -407,10 +398,7 @@ mod tests {
     fn alt_release_is_masked() {
         let mut e = engine(&[("Alt+H", "Left")]);
         e.handle(0xA4, true);
-        assert_eq!(
-            e.handle(H, true),
-            Some(vec![Temp(MASK_KEY, true), Temp(MASK_KEY, false), Temp(0xA4, false), Out(LEFT, true)])
-        );
+        assert_eq!(e.handle(H, true), Some(vec![Temp(MASK_KEY, true), Temp(MASK_KEY, false), Temp(0xA4, false), Out(LEFT, true)]));
     }
 
     #[test]

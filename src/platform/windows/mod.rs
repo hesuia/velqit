@@ -18,8 +18,8 @@ use crate::remap::{Action, Engine};
 use crossbeam_channel::Sender;
 use hook::{CAPTURE, Capture, ENGINE, send};
 use hotkey::{HOTKEY_ERRORS, PENDING_HOTKEYS};
-use std::sync::atomic::{AtomicIsize, AtomicU32, Ordering};
 use std::sync::OnceLock;
+use std::sync::atomic::{AtomicIsize, AtomicU32, Ordering};
 use std::time::Duration;
 use tray::{TRAY_HWND, tray_data};
 use windows::Win32::Foundation::*;
@@ -52,10 +52,7 @@ impl Platform {
         let _ = EVENTS.set((tx, wake));
         window::unregister_raw_input();
         let (id_tx, id_rx) = std::sync::mpsc::channel();
-        std::thread::Builder::new()
-            .name("velqit-platform".into())
-            .spawn(move || unsafe { platform_thread(id_tx) })
-            .expect("spawn platform thread");
+        std::thread::Builder::new().name("velqit-platform".into()).spawn(move || unsafe { platform_thread(id_tx) }).expect("spawn platform thread");
         let thread_id = id_rx.recv().unwrap_or(0);
         Platform { thread_id: AtomicU32::new(thread_id) }
     }
@@ -68,11 +65,8 @@ impl Platform {
         let mut errors = ENGINE.lock().unwrap().get_or_insert_with(Engine::new).set_rules(&settings.remaps);
 
         let hk = &settings.hotkeys;
-        *PENDING_HOTKEYS.lock().unwrap() = vec![
-            (HotkeyAction::Clipboard, hk.clipboard.clone()),
-            (HotkeyAction::Snippets, hk.snippets.clone()),
-            (HotkeyAction::NewNote, hk.new_note.clone()),
-        ];
+        *PENDING_HOTKEYS.lock().unwrap() =
+            vec![(HotkeyAction::Clipboard, hk.clipboard.clone()), (HotkeyAction::Snippets, hk.snippets.clone()), (HotkeyAction::NewNote, hk.new_note.clone())];
         // Hotkeys belong to the thread that registers them, so let the platform thread do it
         // and wait briefly for its result.
         HOTKEY_ERRORS.lock().unwrap().clear();
@@ -100,18 +94,11 @@ impl Platform {
                 std::thread::sleep(Duration::from_millis(80));
             }
             let v = b'V' as u16;
-            send(&[
-                Action::Temp(VK_LCONTROL.0, true),
-                Action::Temp(v, true),
-                Action::Temp(v, false),
-                Action::Temp(VK_LCONTROL.0, false),
-            ]);
+            send(&[Action::Temp(VK_LCONTROL.0, true), Action::Temp(v, true), Action::Temp(v, false), Action::Temp(VK_LCONTROL.0, false)]);
             if cursor_back > 0 {
                 // Let the target finish pasting before the caret moves.
                 std::thread::sleep(Duration::from_millis(120));
-                let left: Vec<Action> = (0..cursor_back)
-                    .flat_map(|_| [Action::Temp(VK_LEFT.0, true), Action::Temp(VK_LEFT.0, false)])
-                    .collect();
+                let left: Vec<Action> = (0..cursor_back).flat_map(|_| [Action::Temp(VK_LEFT.0, true), Action::Temp(VK_LEFT.0, false)]).collect();
                 send(&left);
             }
         });

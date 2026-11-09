@@ -424,4 +424,3 @@ impl State {
         c.set_can_filter_app(can_filter_app);
     }
 }
-

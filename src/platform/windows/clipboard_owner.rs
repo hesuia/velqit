@@ -1,7 +1,7 @@
 //! Who owns the clipboard, and whether its content should stay out of the history.
 
-use crate::model::Source;
 use super::window::{window_pid, window_title};
+use crate::model::Source;
 use windows::Win32::Foundation::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::w;

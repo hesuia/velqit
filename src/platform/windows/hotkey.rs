@@ -30,10 +30,18 @@ pub(super) unsafe fn register_hotkeys(registered: &mut Vec<i32>) {
                 }
             };
             let mut mods = MOD_NOREPEAT;
-            if m.ctrl { mods |= MOD_CONTROL; }
-            if m.alt { mods |= MOD_ALT; }
-            if m.shift { mods |= MOD_SHIFT; }
-            if m.win { mods |= MOD_WIN; }
+            if m.ctrl {
+                mods |= MOD_CONTROL;
+            }
+            if m.alt {
+                mods |= MOD_ALT;
+            }
+            if m.shift {
+                mods |= MOD_SHIFT;
+            }
+            if m.win {
+                mods |= MOD_WIN;
+            }
             let id = action as i32 + 1;
             if RegisterHotKey(None, id, mods, vk as u32).is_ok() {
                 registered.push(id);

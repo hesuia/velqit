@@ -26,9 +26,7 @@ pub fn set_autostart(enable: bool) -> Result<(), String> {
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
     unsafe {
         let mut key = HKEY::default();
-        RegOpenKeyExW(HKEY_CURRENT_USER, RUN_KEY, None, KEY_SET_VALUE, &mut key)
-            .ok()
-            .map_err(|e| e.to_string())?;
+        RegOpenKeyExW(HKEY_CURRENT_USER, RUN_KEY, None, KEY_SET_VALUE, &mut key).ok().map_err(|e| e.to_string())?;
         let result = if enable {
             let cmd = format!("\"{}\" --hidden", exe.display());
             let bytes: Vec<u8> = cmd.encode_utf16().chain([0]).flat_map(u16::to_le_bytes).collect();

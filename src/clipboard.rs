@@ -140,9 +140,7 @@ pub fn spawn_watcher(tx: Sender<ClipItem>, wake: crate::platform::Waker) {
 }
 
 pub fn set_text(text: &str) -> Result<(), String> {
-    arboard::Clipboard::new()
-        .and_then(|mut c| c.set_text(text))
-        .map_err(|e| e.to_string())
+    arboard::Clipboard::new().and_then(|mut c| c.set_text(text)).map_err(|e| e.to_string())
 }
 
 /// The current clipboard text, if it holds any.
@@ -157,9 +155,7 @@ pub fn set_entry(e: &ClipEntry) -> Result<(), String> {
         ClipKind::Text => set_text(&e.text),
         ClipKind::Files => {
             let paths: Vec<&str> = e.text.lines().collect();
-            arboard::Clipboard::new()
-                .and_then(|mut c| c.set().file_list(&paths))
-                .map_err(|e| e.to_string())
+            arboard::Clipboard::new().and_then(|mut c| c.set().file_list(&paths)).map_err(|e| e.to_string())
         }
     }
 }
