@@ -67,6 +67,10 @@ impl State {
         let _ = w.show();
         w.invoke_focus_body();
         crate::platform::reapply_raw_input_fix();
+        // With hide-on-blur the launcher gets out of the way once its job (opening the note) is done.
+        if self.data.settings.hide_on_blur {
+            self.hide();
+        }
     }
 
     fn note_win_edited(&mut self, id: u64) {

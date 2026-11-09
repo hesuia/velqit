@@ -42,6 +42,8 @@ pub fn clipboard_source() -> Source {
 
 pub fn reapply_raw_input_fix() {}
 
+pub fn begin_window_drag(_hit: i32) {}
+
 pub fn ensure_single_instance() -> bool {
     true
 }
@@ -53,3 +55,10 @@ pub fn autostart_enabled() -> bool {
 pub fn set_autostart(_enable: bool) -> Result<(), String> {
     Err("このOSでは未対応です".into())
 }
+
+/// `Some(true)` when the foreground window belongs to this process; the stub never knows.
+pub fn foreground_is_own() -> Option<bool> {
+    None
+}
+
+pub fn raise_main_window() {}

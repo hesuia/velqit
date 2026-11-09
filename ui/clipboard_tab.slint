@@ -6,20 +6,15 @@ export global Clip {
     in-out property <int> selected: -1;
     in property <string> count;
     in-out property <string> search;
+    // Rust moves the text cursor here (byte offset) when `cursor-token` changes.
+    in property <int> cursor-pos;
+    in property <int> cursor-token;
     in property <string> choose-label: "貼り付け";
-    in property <string> search-hint: "本文・ウィンドウ名で検索…";
+    in property <string> search-hint: "検索…  [ を入力で絞り込み";
     // filters
-    in property <[string]> kind-options: ["すべての種類", "テキスト", "ファイル"];
-    in property <int> kind-index;
-    in property <[string]> content-options;
-    in property <int> content-index;
-    in property <[string]> app-options;
-    in property <int> app-index;
-    in property <[string]> period-options: ["全期間", "今日", "7日以内", "30日以内"];
-    in property <int> period-index;
-    in-out property <bool> pinned-only;
-    in-out property <bool> edited-only;
-    in property <bool> filter-active;
+    // search-token completions under the search box
+    in property <[string]> suggestions;
+    in property <int> sugg-selected;
     // detail
     in property <bool> has-detail;
     in property <string> detail-title;
@@ -43,9 +38,8 @@ export global Clip {
     callback menu-pin(int);
     callback menu-delete(int);
     callback search-edited();
-    callback filter-changed(int, int);
-    callback filters-toggled();
-    callback clear-filters();
+    callback sugg-clicked(int);
+    callback sugg-accept() -> bool;
     callback clear-unpinned();
     callback choose();
     callback toggle-pin();
@@ -134,53 +128,21 @@ component Detail inherits VerticalLayout {
     }
 }
 
-component Filters inherits HorizontalLayout {
-    spacing: 6px;
-    ComboBox {
-        min-width: 0px;
-        preferred-width: 0px;
-        horizontal-stretch: 1;
-        model: Clip.kind-options;
-        current-index: Clip.kind-index;
-        selected => { Clip.filter-changed(0, self.current-index); }
-    }
-    ComboBox {
-        min-width: 0px;
-        preferred-width: 0px;
-        horizontal-stretch: 1;
-        model: Clip.content-options;
-        current-index: Clip.content-index;
-        selected => { Clip.filter-changed(3, self.current-index); }
-    }
-    ComboBox {
-        min-width: 0px;
-        preferred-width: 0px;
-        horizontal-stretch: 1;
-        model: Clip.app-options;
-        current-index: Clip.app-index;
-        selected => { Clip.filter-changed(1, self.current-index); }
-    }
-    ComboBox {
-        min-width: 0px;
-        preferred-width: 0px;
-        horizontal-stretch: 1;
-        model: Clip.period-options;
-        current-index: Clip.period-index;
-        selected => { Clip.filter-changed(2, self.current-index); }
-    }
-}
-
 component ListPane inherits NavScope {
     in property <int> token: Shell.focus-token;
     changed token => { search.focus(); }
     in property <int> find: Shell.find-token;
     changed find => { search.focus(); }
+    in property <int> cursor-token: Clip.cursor-token;
+    changed cursor-token => { search.focus(); search.set-selection-offsets(Clip.cursor-pos, Clip.cursor-pos); }
     // Back to the list after an edit ends, so the arrow keys and shortcuts keep working.
     in property <bool> editing: Clip.editing;
     changed editing => { if !self.editing { search.focus(); } }
     init => { search.focus(); }
     nav(d) => { Clip.nav(d); }
     enter => { Clip.enter(); }
+    tab => { return Clip.sugg-accept(); }
+    pre-enter => { return Clip.sugg-accept(); }
     VerticalLayout {
     spacing: 6px;
     search := LineEdit {
@@ -188,13 +150,25 @@ component ListPane inherits NavScope {
         text <=> Clip.search;
         edited => { Clip.search-edited(); }
     }
-    Filters { }
-    HorizontalLayout {
-        spacing: 12px;
-        alignment: start;
-        CheckBox { text: "ピンのみ"; checked <=> Clip.pinned-only; toggled => { Clip.filters-toggled(); } }
-        CheckBox { text: "編集済みのみ"; checked <=> Clip.edited-only; toggled => { Clip.filters-toggled(); } }
-        Btn { text: "× 解除"; visible: Clip.filter-active; clicked => { Clip.clear-filters(); } }
+    if Clip.suggestions.length > 0: Rectangle {
+        height: Clip.suggestions.length * 26px + 4px;
+        background: Palette.alternate-background;
+        border-radius: 4px;
+        border-width: 1px;
+        border-color: Palette.border;
+        VerticalLayout {
+            padding: 2px;
+            for sg[i] in Clip.suggestions: Rectangle {
+                height: 26px;
+                border-radius: 3px;
+                background: i == Clip.sugg-selected ? Palette.accent-background.with-alpha(0.35) : (ta.has-hover ? Palette.control-background : transparent);
+                HorizontalLayout {
+                    padding-left: 8px;
+                    Text { text: sg; color: Palette.foreground; vertical-alignment: center; overflow: elide; }
+                }
+                ta := TouchArea { clicked => { search.focus(); Clip.sugg-clicked(i); } }
+            }
+        }
     }
     Rectangle { height: 1px; background: Palette.border; }
     if Clip.rows.length == 0: EmptyState {

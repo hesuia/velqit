@@ -8,6 +8,7 @@ mod keys;
 mod model;
 mod platform;
 mod remap;
+mod search;
 
 slint::include_modules!();
 

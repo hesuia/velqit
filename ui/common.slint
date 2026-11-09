@@ -130,7 +130,13 @@ export component ApplyBar inherits HorizontalLayout {
 export component NavScope inherits FocusScope {
     callback nav(int);
     callback enter();
+    // Tab: return true when it was used (otherwise it moves the focus as usual).
+    callback tab() -> bool;
+    // Enter before the text field sees it: return true when it was used.
+    callback pre-enter() -> bool;
     capture-key-pressed(e) => {
+        if e.text == Key.Tab && root.tab() { return accept; }
+        if e.text == Key.Return && root.pre-enter() { return accept; }
         if e.text == Key.UpArrow { root.nav(-1); return accept; }
         if e.text == Key.DownArrow { root.nav(1); return accept; }
         reject
@@ -159,6 +165,8 @@ export global Shell {
     callback tab-selected(int);
     callback clear-status();
     callback escape();
+    // Frameless window: starts a native move (2) or resize (Win32 hit-test code 10..17) drag.
+    callback drag-window(int);
 }
 
 // A list of items with fixed-height rows. Selection is by row; the parent maps rows to data.

@@ -72,6 +72,10 @@ pub struct State {
     clip_items: Vec<usize>,
     clip_rows: Vec<Option<usize>>,
     clip_sel: usize,
+    /// Search tokens offered for completion, the highlighted one, and whether Esc dismissed them.
+    clip_sugg: Vec<String>,
+    clip_sugg_sel: usize,
+    clip_sugg_off: bool,
     clip_edit: Option<(ClipKind, String)>,
     // snippets tab
     snip_sort: SnippetSort,
@@ -85,6 +89,8 @@ pub struct State {
     // remap tab
     draft_remaps: Vec<RemapRule>,
     capturing: Option<(usize, bool)>,
+    /// The main window has had the focus since it was shown (so losing it later means "switched away").
+    was_active: bool,
     // settings tab
     draft_hotkeys: Hotkeys,
     // bumped to disarm "really?" buttons
@@ -146,6 +152,9 @@ fn start(data: Data, start_hidden: bool, tab: i32) {
         clip_items: Vec::new(),
         clip_rows: Vec::new(),
         clip_sel: 0,
+        clip_sugg: Vec::new(),
+        clip_sugg_sel: 0,
+        clip_sugg_off: false,
         clip_edit: None,
         snip_sort: SnippetSort::Name,
         snip_items: Vec::new(),
@@ -155,6 +164,7 @@ fn start(data: Data, start_hidden: bool, tab: i32) {
         note_rows: Vec::new(),
         note_wins: Vec::new(),
         capturing: None,
+        was_active: false,
         confirm_key: 0,
         focus_token: 0,
     };
@@ -221,6 +231,9 @@ fn pump() {
             }
             Event::TrayToggleClip => {
                 with_state(|s| s.set_clip_paused(!s.clip_paused));
+            }
+            Event::ForegroundChanged { own } => {
+                with_state(|s| s.foreground_changed(own));
             }
             Event::TrayQuit => {
                 let _ = slint::quit_event_loop();
@@ -318,6 +331,7 @@ impl State {
         shell.on_toggle_clip_pause(|| {
             with_state(|s| s.set_clip_paused(!s.clip_paused));
         });
+        shell.on_drag_window(platform::begin_window_drag);
         shell.on_escape(|| {
             with_state(State::escape);
         });
@@ -339,11 +353,26 @@ impl State {
         let w = self.win();
         let _ = w.show();
         w.window().set_minimized(false);
+        platform::raise_main_window();
+        // Only a later switch away counts; the raise may not have taken effect yet.
+        self.was_active = platform::foreground_is_own() == Some(true);
         // winit may re-register raw input when a window is created, which silences the keyboard hook.
         platform::reapply_raw_input_fix();
     }
 
+    /// Called when the foreground window changes. Hides the window once another application takes
+    /// the focus (if enabled). Our own windows, such as a note window, count as ours. A remap
+    /// recording in progress is never interrupted.
+    fn foreground_changed(&mut self, own: bool) {
+        if own {
+            self.was_active = true;
+        } else if self.was_active && self.data.settings.hide_on_blur && self.window_visible() && self.capturing.is_none() {
+            self.hide();
+        }
+    }
+
     fn hide(&mut self) {
+        self.was_active = false;
         self.stop_capture();
         if let Some(w) = &self.window {
             let _ = w.hide();
@@ -371,6 +400,10 @@ impl State {
 
     fn escape(&mut self) {
         match self.tab {
+            Tab::Clipboard if !self.clip_sugg.is_empty() => {
+                self.clip_sugg_off = true;
+                self.clip_refresh();
+            }
             Tab::Clipboard if self.clip_edit.is_some() => {
                 self.clip_edit = None;
                 self.clip_refresh();

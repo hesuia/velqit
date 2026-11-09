@@ -177,6 +177,16 @@ impl Period {
         }
     }
 
+    /// The value of an `in:` search token.
+    pub(crate) fn from_token(v: &str) -> Option<Self> {
+        match v {
+            "today" => Some(Period::Today),
+            "week" => Some(Period::Week),
+            "month" => Some(Period::Month),
+            _ => None,
+        }
+    }
+
     /// Earliest timestamp inside the range.
     pub fn since(self, now: u64) -> u64 {
         match self {
@@ -188,39 +198,58 @@ impl Period {
     }
 }
 
-/// Which history entries to show.
+/// What an entry has to be: a stored kind, or a kind of text detected from its content.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum TypeSel {
+    Kind(ClipKind),
+    Content(crate::content::Content),
+}
+
+impl TypeSel {
+    pub(crate) fn matches(self, e: &ClipEntry) -> bool {
+        match self {
+            TypeSel::Kind(k) => e.kind == k,
+            TypeSel::Content(c) => e.kind == ClipKind::Text && c.detect(&e.text),
+        }
+    }
+
+    /// The value of a `type:` search token.
+    pub(crate) fn from_token(v: &str) -> Option<Self> {
+        use crate::content::Content as C;
+        Some(match v {
+            "text" => TypeSel::Kind(ClipKind::Text),
+            "file" | "files" => TypeSel::Kind(ClipKind::Files),
+            "url" => TypeSel::Content(C::Url),
+            "mail" | "email" => TypeSel::Content(C::Email),
+            "color" | "colour" => TypeSel::Content(C::Color),
+            "path" => TypeSel::Content(C::Path),
+            "ip" => TypeSel::Content(C::Ip),
+            "num" | "number" => TypeSel::Content(C::Number),
+            _ => return None,
+        })
+    }
+}
+
+/// Which history entries to show. The search text may contain tokens that narrow the list
+/// further, see [`crate::search`].
 #[derive(Clone, Default, PartialEq, Debug)]
 pub struct ClipFilter {
     /// Matched case-insensitively against the text and the source window title.
     pub query: String,
-    pub kind: Option<ClipKind>,
-    /// Detected content of text entries (URL, colour code, ...).
-    pub content: Option<crate::content::Content>,
-    /// Source app; `Some("")` means "unknown".
-    pub app: Option<String>,
-    pub period: Period,
-    pub pinned_only: bool,
-    pub edited_only: bool,
 }
 
 impl ClipFilter {
-    /// True when anything other than the search text narrows the list.
-    pub fn is_active(&self) -> bool {
-        Self { query: self.query.clone(), ..Self::default() } != *self
-    }
-
     pub fn matches(&self, e: &ClipEntry, now: u64) -> bool {
-        if self.kind.is_some_and(|k| k != e.kind)
-            || self.content.is_some_and(|c| e.kind != ClipKind::Text || !c.detect(&e.text))
-            || self.app.as_ref().is_some_and(|a| *a != e.source.app)
-            || e.time < self.period.since(now)
-            || (self.pinned_only && !e.pinned)
-            || (self.edited_only && e.edited.is_none())
+        let p = crate::search::Parsed::new(&self.query);
+        if p.ty.is_some_and(|t| !t.matches(e))
+            || p.app.as_ref().is_some_and(|a| !e.source.app.to_lowercase().contains(a.as_str()))
+            || e.time < p.period.since(now)
+            || (p.pinned && !e.pinned)
+            || (p.edited && e.edited.is_none())
         {
             return false;
         }
-        let q = self.query.trim().to_lowercase();
-        q.is_empty() || e.text.to_lowercase().contains(&q) || e.source.title.to_lowercase().contains(&q)
+        p.text.is_empty() || e.text.to_lowercase().contains(&p.text) || e.source.title.to_lowercase().contains(&p.text)
     }
 }
 
@@ -267,6 +296,8 @@ pub struct Settings {
     pub auto_backup: bool,
     /// Number of backup generations to keep.
     pub backup_keep: usize,
+    /// Hide the main window when another application gets the focus.
+    pub hide_on_blur: bool,
 }
 
 impl Default for Settings {
@@ -281,6 +312,7 @@ impl Default for Settings {
             excluded_apps: Vec::new(),
             auto_backup: true,
             backup_keep: 7,
+            hide_on_blur: false,
         }
     }
 }
@@ -367,17 +399,6 @@ impl Data {
             self.history.insert(0, ClipEntry::new(kind, text, source));
         }
         self.trim_history();
-    }
-
-    /// Source apps in the history with their entry counts, most frequent first.
-    pub fn history_apps(&self) -> Vec<(String, usize)> {
-        let mut map = std::collections::BTreeMap::<&str, usize>::new();
-        for e in &self.history {
-            *map.entry(e.source.app.as_str()).or_default() += 1;
-        }
-        let mut v: Vec<(String, usize)> = map.into_iter().map(|(a, n)| (a.to_string(), n)).collect();
-        v.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
-        v
     }
 
     pub fn is_empty(&self) -> bool {
@@ -625,20 +646,22 @@ mod tests {
         b.time = t - 10 * 86400;
         b.pinned = true;
         let f = |f: ClipFilter| [&a, &b].iter().map(|e| f.matches(e, t)).collect::<Vec<_>>();
+        let q = |q: &str| ClipFilter { query: q.into(), ..Default::default() };
         assert_eq!(f(ClipFilter::default()), [true, true]);
-        assert_eq!(f(ClipFilter { query: "docs".into(), ..Default::default() }), [true, false]);
-        assert_eq!(f(ClipFilter { kind: Some(ClipKind::Files), ..Default::default() }), [false, true]);
+        assert_eq!(f(q("docs")), [true, false]);
+        assert_eq!(f(q("type:file")), [false, true]);
+        assert_eq!(f(q("type:file docs")), [false, false]);
+        assert_eq!(f(q("app:chrome")), [true, false]);
+        assert_eq!(f(q("APP:Chrome.exe")), [true, false]);
+        assert_eq!(f(q("in:week")), [true, false]);
+        assert_eq!(f(q("is:pin")), [false, true]);
+        assert_eq!(f(q("is:edited")), [false, false]);
+        // Unknown tokens are plain text.
+        assert_eq!(f(q("type:bogus")), [false, false]);
         let mut u = ClipEntry::new(ClipKind::Text, "https://example.com".into(), Source::default());
         u.time = t;
-        let url = ClipFilter { content: Some(crate::content::Content::Url), ..Default::default() };
+        let url = q("type:url");
         assert_eq!([&a, &b, &u].map(|e| url.matches(e, t)), [false, false, true]);
-        assert_eq!(f(ClipFilter { app: Some("chrome.exe".into()), ..Default::default() }), [true, false]);
-        assert_eq!(f(ClipFilter { app: Some(String::new()), ..Default::default() }), [false, true]);
-        assert_eq!(f(ClipFilter { period: Period::Week, ..Default::default() }), [true, false]);
-        assert_eq!(f(ClipFilter { pinned_only: true, ..Default::default() }), [false, true]);
-        assert_eq!(f(ClipFilter { edited_only: true, ..Default::default() }), [false, false]);
-        assert!(!ClipFilter { query: "x".into(), ..Default::default() }.is_active());
-        assert!(ClipFilter { pinned_only: true, ..Default::default() }.is_active());
     }
 
     #[test]

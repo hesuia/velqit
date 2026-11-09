@@ -1,16 +1,63 @@
-use super::text::{app_label, model_of, one_line, preview, strings};
+use super::text::{model_of, one_line, preview, strings};
 use super::{State, Tab, with_state};
-use crate::content::Content;
-use crate::model::{self, ClipKind, Period, Snippet};
+use crate::model::{self, ClipKind, Snippet};
+use crate::search;
 use crate::{Clip, KV, ListItem, MainWindow};
 use slint::ComponentHandle;
 
+/// Search tokens offered after `[`: (description, token).
+const TYPE_ENTRIES: [(&str, &str); 8] = [
+    ("URL", "type:url"),
+    ("メールアドレス", "type:mail"),
+    ("カラーコード", "type:color"),
+    ("ファイルパス", "type:path"),
+    ("IPアドレス", "type:ip"),
+    ("数値", "type:num"),
+    ("ファイル", "type:file"),
+    ("テキスト", "type:text"),
+];
+const PERIOD_ENTRIES: [(&str, &str); 3] = [("今日", "in:today"), ("7日以内", "in:week"), ("30日以内", "in:month")];
+const STATE_ENTRIES: [(&str, &str); 2] = [("ピン留めのみ", "is:pin"), ("編集済みのみ", "is:edited")];
+/// How many source apps are offered for completion.
+const SUGGEST_APPS: usize = 30;
+
+/// Source apps in the history with their entry counts, most frequent first.
+fn top_apps(history: &[model::ClipEntry]) -> Vec<(String, usize)> {
+    let mut map = std::collections::BTreeMap::<&str, usize>::new();
+    for e in history.iter().filter(|e| !e.source.app.is_empty()) {
+        *map.entry(e.source.app.as_str()).or_default() += 1;
+    }
+    let mut v: Vec<(String, usize)> = map.into_iter().map(|(a, n)| (a.to_string(), n)).collect();
+    v.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+    v.truncate(SUGGEST_APPS);
+    v
+}
+
+/// Every search token that can be completed, with a short description: the keys first, then
+/// the values grouped as type, app, period, state.
+fn token_candidates(history: &[model::ClipEntry]) -> Vec<(String, String)> {
+    let keys = [("type:", "種類"), ("app:", "コピー元"), ("in:", "期間"), ("is:", "状態")];
+    let apps = top_apps(history).into_iter().map(|(a, n)| (format!("app:{a}"), format!("{n}件")));
+    let value = |(l, t): &(&str, &str)| (t.to_string(), l.to_string());
+    keys.iter()
+        .map(|(k, d)| (k.to_string(), d.to_string()))
+        .chain(TYPE_ENTRIES.iter().map(value))
+        .chain(apps)
+        .chain(PERIOD_ENTRIES.iter().map(value))
+        .chain(STATE_ENTRIES.iter().map(value))
+        .collect()
+}
+
 pub fn setup(w: &MainWindow) {
     let c = w.global::<Clip>();
-    c.set_content_options(strings(std::iter::once("すべての内容").chain(Content::ALL.map(Content::label))));
-    c.set_period_options(strings(Period::ALL.map(Period::label)));
     c.on_nav(|d| {
         with_state(|s| {
+            if !s.clip_sugg.is_empty() {
+                let last = s.clip_sugg.len() - 1;
+                s.clip_sugg_sel = if d < 0 { s.clip_sugg_sel.saturating_sub(1) } else { (s.clip_sugg_sel + 1).min(last) };
+                s.clip_refresh();
+                return;
+            }
             let last = s.clip_items.len().saturating_sub(1);
             s.clip_sel = if d < 0 { s.clip_sel.saturating_sub(1) } else { (s.clip_sel + 1).min(last) };
             s.confirm_key += 1;
@@ -19,6 +66,10 @@ pub fn setup(w: &MainWindow) {
     });
     c.on_enter(|| {
         with_state(|s| {
+            if !s.clip_sugg.is_empty() {
+                s.clip_accept_suggestion(s.clip_sugg_sel);
+                return;
+            }
             if s.clip_edit.is_none() {
                 s.clip_choose_selected();
             }
@@ -55,42 +106,24 @@ pub fn setup(w: &MainWindow) {
     c.on_search_edited(|| {
         with_state(|s| {
             s.clip_filter.query = s.win().global::<Clip>().get_search().to_string();
+            s.clip_sugg_off = false;
+            s.clip_sugg_sel = 0;
             s.clip_sel = 0;
             s.clip_refresh();
         });
     });
-    c.on_filter_changed(|which, idx| {
+    c.on_sugg_accept(|| {
         with_state(|s| {
-            let idx = idx.max(0) as usize;
-            match which {
-                0 => s.clip_filter.kind = [None, Some(ClipKind::Text), Some(ClipKind::Files)].get(idx).copied().flatten(),
-                1 => {
-                    let apps = s.data.history_apps();
-                    s.clip_filter.app = idx.checked_sub(1).and_then(|i| apps.get(i)).map(|(a, _)| a.clone());
-                }
-                3 => s.clip_filter.content = idx.checked_sub(1).and_then(|i| Content::ALL.get(i)).copied(),
-                _ => s.clip_filter.period = Period::ALL.get(idx).copied().unwrap_or_default(),
+            let any = !s.clip_sugg.is_empty();
+            if any {
+                s.clip_accept_suggestion(s.clip_sugg_sel);
             }
-            s.clip_sel = 0;
-            s.clip_refresh();
-        });
+            any
+        })
+        .unwrap_or(false)
     });
-    c.on_filters_toggled(|| {
-        with_state(|s| {
-            let w = s.win().clone_strong();
-            let c = w.global::<Clip>();
-            s.clip_filter.pinned_only = c.get_pinned_only();
-            s.clip_filter.edited_only = c.get_edited_only();
-            s.clip_sel = 0;
-            s.clip_refresh();
-        });
-    });
-    c.on_clear_filters(|| {
-        with_state(|s| {
-            s.clip_filter = model::ClipFilter { query: s.clip_filter.query.clone(), ..Default::default() };
-            s.clip_sel = 0;
-            s.clip_refresh();
-        });
+    c.on_sugg_clicked(|i| {
+        with_state(|s| s.clip_accept_suggestion(i.max(0) as usize));
     });
     c.on_clear_unpinned(|| {
         with_state(|s| {
@@ -224,9 +257,8 @@ pub fn setup(w: &MainWindow) {
     c.on_filter_app(|| {
         with_state(|s| {
             if let Some(i) = s.clip_current() {
-                s.clip_filter.app = Some(s.data.history[i].source.app.clone());
-                s.clip_sel = 0;
-                s.clip_refresh();
+                let token = format!("app:{}", s.data.history[i].source.app);
+                s.clip_set_query(search::toggle_token(&s.clip_filter.query, &token));
             }
         });
     });
@@ -269,6 +301,27 @@ impl State {
         self.clip_refresh();
     }
 
+    /// Replaces the search text (also shown in the search box) and refreshes the list.
+    fn clip_accept_suggestion(&mut self, k: usize) {
+        if let Some(token) = self.clip_sugg.get(k) {
+            let query = search::complete(&self.clip_filter.query, token);
+            self.clip_set_query(query);
+        }
+    }
+
+    fn clip_set_query(&mut self, query: String) {
+        self.clip_sugg_off = false;
+        self.clip_sugg_sel = 0;
+        let c = self.win().global::<Clip>();
+        c.set_search(query.as_str().into());
+        // Put the cursor at the end, where the next word or the value goes.
+        c.set_cursor_pos(query.len() as i32);
+        c.set_cursor_token(c.get_cursor_token() + 1);
+        self.clip_filter.query = query;
+        self.clip_sel = 0;
+        self.clip_refresh();
+    }
+
     /// Search, filters, the history list and the detail pane.
     pub fn clip_refresh(&mut self) {
         let now = model::now();
@@ -304,18 +357,15 @@ impl State {
         }
         self.clip_rows = map;
 
-        let apps = self.data.history_apps();
         let f = &self.clip_filter;
-        let mut app_options = vec!["すべてのコピー元".to_string()];
-        app_options.extend(apps.iter().map(|(a, n)| format!("{}（{n}）", app_label(a))));
-        let app_index = f.app.as_ref().and_then(|a| apps.iter().position(|(x, _)| x == a)).map_or(0, |p| p as i32 + 1);
-        let kind_index = match f.kind {
-            None => 0,
-            Some(ClipKind::Text) => 1,
-            Some(ClipKind::Files) => 2,
-        };
-        let content_index = f.content.and_then(|c| Content::ALL.iter().position(|&x| x == c)).map_or(0, |p| p as i32 + 1);
-        let period_index = Period::ALL.iter().position(|&p| p == f.period).unwrap_or(0) as i32;
+        let cands = token_candidates(history);
+        let tokens: Vec<String> = cands.iter().map(|(t, _)| t.clone()).collect();
+        let shown = if self.clip_sugg_off || self.clip_edit.is_some() { Vec::new() } else { search::suggestions(&f.query, &tokens) };
+        let sugg_labels: Vec<String> = shown.iter().map(|&i| format!("{}    {}", cands[i].0, cands[i].1)).collect();
+        let sugg: Vec<String> = shown.iter().map(|&i| tokens[i].clone()).collect();
+        let sugg_sel = self.clip_sugg_sel.min(sugg.len().saturating_sub(1));
+        self.clip_sugg = sugg;
+        self.clip_sugg_sel = sugg_sel;
 
         let current = items.get(self.clip_sel).copied();
         self.clip_items = items;
@@ -327,21 +377,17 @@ impl State {
 
         let count = format!("{} / {} 件", self.clip_items.len(), self.data.history.len());
         let choose = self.choose_label();
-        let (filter_active, pinned_only, edited_only) = (f.is_active(), f.pinned_only, f.edited_only);
-        let can_filter_app = current.is_some_and(|i| f.app.as_ref() != Some(&history[i].source.app));
+        let can_filter_app = current.is_some_and(|i| {
+            let app = &history[i].source.app;
+            !app.is_empty() && !f.query.to_lowercase().split_whitespace().any(|w| w.strip_prefix("app:").is_some_and(|a| app.to_lowercase().contains(a)))
+        });
         let c = self.win().global::<Clip>();
         c.set_rows(model_of(rows));
         c.set_selected(sel_row);
         c.set_count(count.into());
         c.set_choose_label(choose.into());
-        c.set_app_options(strings(app_options));
-        c.set_app_index(app_index);
-        c.set_kind_index(kind_index);
-        c.set_content_index(content_index);
-        c.set_period_index(period_index);
-        c.set_pinned_only(pinned_only);
-        c.set_edited_only(edited_only);
-        c.set_filter_active(filter_active);
+        c.set_suggestions(strings(sugg_labels));
+        c.set_sugg_selected(sugg_sel as i32);
         c.set_select_key(self.confirm_key);
         c.set_editing(self.clip_edit.is_some());
 

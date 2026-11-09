@@ -12,7 +12,7 @@ Development happens in WSL; the Windows build is cross-compiled and run on the W
 
 - Check both targets (keep clippy at 0 warnings on both): `cargo clippy` and `cargo clippy --target x86_64-pc-windows-gnu`
 - Unit tests (run natively): `cargo test`
-- Windows exe: `cargo build --release --target x86_64-pc-windows-gnu` (~1 min; `target/x86_64-pc-windows-gnu/release/velqit.exe`)
+- Windows exe: `cargo build --release --target x86_64-pc-windows-gnu` (~2 min with LTO; `target/x86_64-pc-windows-gnu/release/velqit.exe`). Use `--profile fast` (no LTO, ~5 s incremental; `target/x86_64-pc-windows-gnu/fast/velqit.exe`) for exes the user only tests, and `--release` for real use / handover and for measuring memory or speed.
 - Run it on Windows by copying the exe under `/mnt/c/Users/Public/velqit-test/` — see `/windows-test`.
 
 ## Architecture
@@ -40,7 +40,7 @@ Development happens in WSL; the Windows build is cross-compiled and run on the W
 The main session runs on Sonnet with Opus as advisor (`.claude/settings.json`). The subagents in `.claude/agents/` run on Haiku; delegating to them is standing instruction, no need to ask:
 
 - Codebase searches go to subagents, not the main session: `search` for "where / how does X work" exploration, `grep` for every definition and call site of a symbol. Only Read a file directly when you are about to edit it and already know where.
-- Tests and checks go to `audit`: after editing and before committing, run `audit` (`cargo test`, `cargo clippy` on both targets, diff review). It runs in the working tree (no worktree) and only reports, so don't edit files while it runs. Don't run `cargo test` / `cargo clippy` in the main session.
+- Tests and checks go to `audit`: after editing Rust code (or anything that can affect tests/clippy) and before committing, run `audit` (`cargo test`, `cargo clippy` on both targets, diff review). Skip it when the change cannot affect them, e.g. only `.slint` / docs / scripts changed and the Windows build already compiled. It runs in the working tree (no worktree) and only reports, so don't edit files while it runs. Don't run `cargo test` / `cargo clippy` in the main session.
 - Exceptions: `cargo build` for `/windows-test`, and quick one-off commands whose output you need in full.
 
 ## Conventions

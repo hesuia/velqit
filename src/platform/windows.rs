@@ -283,6 +283,70 @@ pub fn ensure_single_instance() -> bool {
     }
 }
 
+/// Starts a native move/resize drag of the foreground window (ours, since the user just clicked it).
+/// `hit` is a Win32 hit-test code: 2 = caption (move), 10..=17 = the resize edges and corners.
+pub fn begin_window_drag(hit: i32) {
+    use windows::Win32::UI::WindowsAndMessaging::{GetCursorPos, GetForegroundWindow, GetWindowThreadProcessId, PostMessageW, WM_NCLBUTTONDOWN};
+    unsafe {
+        let hwnd = GetForegroundWindow();
+        // Focus may have moved since the click; never start a drag on another application's window.
+        let mut pid = 0u32;
+        GetWindowThreadProcessId(hwnd, Some(&mut pid));
+        if hwnd.is_invalid() || pid != std::process::id() {
+            return;
+        }
+        let mut pt = POINT::default();
+        let _ = GetCursorPos(&mut pt);
+        // The move/size loop needs the screen position of the click in lParam (as winit's drag_window does).
+        let pos = ((pt.y as u16 as u32) << 16) | (pt.x as u16 as u32);
+        let _ = ReleaseCapture();
+        let _ = PostMessageW(Some(hwnd), WM_NCLBUTTONDOWN, WPARAM(hit as usize), LPARAM(pos as isize));
+    }
+}
+
+/// Whether the foreground window belongs to this process (`None` while there is none).
+pub fn foreground_is_own() -> Option<bool> {
+    use windows::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowThreadProcessId};
+    unsafe {
+        let hwnd = GetForegroundWindow();
+        if hwnd.is_invalid() {
+            return None;
+        }
+        let mut pid = 0u32;
+        GetWindowThreadProcessId(hwnd, Some(&mut pid));
+        Some(pid == std::process::id())
+    }
+}
+
+/// Raises the main window (found by its title among this thread's windows) above the others and
+/// asks for the focus. `show()` alone does nothing when Slint already considers the window visible,
+/// e.g. when it was only covered by another application's window.
+pub fn raise_main_window() {
+    use windows::Win32::UI::WindowsAndMessaging::*;
+    unsafe extern "system" fn find(hwnd: HWND, lparam: LPARAM) -> windows::core::BOOL {
+        unsafe {
+            if window_title(hwnd) == "velqit" {
+                *(lparam.0 as *mut HWND) = hwnd;
+                return windows::core::BOOL(0);
+            }
+        }
+        windows::core::BOOL(1)
+    }
+    unsafe {
+        let mut main = HWND::default();
+        let _ = EnumThreadWindows(GetCurrentThreadId(), Some(find), LPARAM(&mut main as *mut HWND as isize));
+        if main.is_invalid() {
+            return;
+        }
+        if IsIconic(main).as_bool() {
+            let _ = ShowWindow(main, SW_RESTORE);
+        }
+        let _ = SetWindowPos(main, Some(HWND_TOPMOST), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+        let _ = SetWindowPos(main, Some(HWND_NOTOPMOST), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+        let _ = SetForegroundWindow(main);
+    }
+}
+
 /// Call again after creating a window: winit may register raw input once more.
 pub fn reapply_raw_input_fix() {
     unregister_raw_input();
@@ -498,6 +562,26 @@ unsafe fn register_hotkeys(registered: &mut Vec<i32>) {
     }
 }
 
+/// WinEvent callback: reports foreground window changes (no polling needed). Runs on the platform
+/// thread through its message loop.
+unsafe extern "system" fn foreground_changed(
+    _hook: windows::Win32::UI::Accessibility::HWINEVENTHOOK,
+    _event: u32,
+    hwnd: HWND,
+    _object: i32,
+    _child: i32,
+    _thread: u32,
+    _time: u32,
+) {
+    use windows::Win32::UI::WindowsAndMessaging::GetWindowThreadProcessId;
+    if hwnd.is_invalid() {
+        return;
+    }
+    let mut pid = 0u32;
+    unsafe { GetWindowThreadProcessId(hwnd, Some(&mut pid)) };
+    emit(Event::ForegroundChanged { own: pid == std::process::id() });
+}
+
 unsafe fn platform_thread(id_tx: std::sync::mpsc::Sender<u32>) {
     unsafe {
         // Make sure the thread has a message queue before anyone posts to it.
@@ -510,6 +594,15 @@ unsafe fn platform_thread(id_tx: std::sync::mpsc::Sender<u32>) {
         if hook.is_err() {
             eprintln!("keyboard hook failed: {hook:?}");
         }
+        let fg_hook = windows::Win32::UI::Accessibility::SetWinEventHook(
+            windows::Win32::UI::WindowsAndMessaging::EVENT_SYSTEM_FOREGROUND,
+            windows::Win32::UI::WindowsAndMessaging::EVENT_SYSTEM_FOREGROUND,
+            None,
+            Some(foreground_changed),
+            0,
+            0,
+            windows::Win32::UI::WindowsAndMessaging::WINEVENT_OUTOFCONTEXT,
+        );
         let _tray = create_tray();
         let mut registered = Vec::new();
 
@@ -534,6 +627,7 @@ unsafe fn platform_thread(id_tx: std::sync::mpsc::Sender<u32>) {
         if let Ok(h) = hook {
             let _ = UnhookWindowsHookEx(h);
         }
+        let _ = windows::Win32::UI::Accessibility::UnhookWinEvent(fg_hook);
     }
 }
 

@@ -12,19 +12,6 @@ pub enum Content {
 }
 
 impl Content {
-    pub const ALL: [Content; 6] = [Content::Url, Content::Email, Content::Color, Content::Path, Content::Ip, Content::Number];
-
-    pub fn label(self) -> &'static str {
-        match self {
-            Content::Url => "URL",
-            Content::Email => "メールアドレス",
-            Content::Color => "カラーコード",
-            Content::Path => "ファイルパス",
-            Content::Ip => "IPアドレス",
-            Content::Number => "数値",
-        }
-    }
-
     /// True when the whole (trimmed) text is of this kind.
     pub fn detect(self, text: &str) -> bool {
         let t = text.trim();
