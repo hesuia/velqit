@@ -42,6 +42,8 @@ pub fn clipboard_source() -> Source {
 
 pub fn reapply_raw_input_fix() {}
 
+pub fn begin_window_drag(_hit: i32) {}
+
 pub fn ensure_single_instance() -> bool {
     true
 }

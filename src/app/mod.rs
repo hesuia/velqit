@@ -325,6 +325,7 @@ impl State {
         shell.on_toggle_clip_pause(|| {
             with_state(|s| s.set_clip_paused(!s.clip_paused));
         });
+        shell.on_drag_window(platform::begin_window_drag);
         shell.on_escape(|| {
             with_state(State::escape);
         });

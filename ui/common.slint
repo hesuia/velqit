@@ -165,6 +165,8 @@ export global Shell {
     callback tab-selected(int);
     callback clear-status();
     callback escape();
+    // Frameless window: starts a native move (2) or resize (Win32 hit-test code 10..17) drag.
+    callback drag-window(int);
 }
 
 // A list of items with fixed-height rows. Selection is by row; the parent maps rows to data.

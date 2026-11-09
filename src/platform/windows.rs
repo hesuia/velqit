@@ -283,6 +283,21 @@ pub fn ensure_single_instance() -> bool {
     }
 }
 
+/// Starts a native move/resize drag of the foreground window (ours, since the user just clicked it).
+/// `hit` is a Win32 hit-test code: 2 = caption (move), 10..=17 = the resize edges and corners.
+pub fn begin_window_drag(hit: i32) {
+    use windows::Win32::UI::WindowsAndMessaging::{GetCursorPos, GetForegroundWindow, PostMessageW, WM_NCLBUTTONDOWN};
+    unsafe {
+        let hwnd = GetForegroundWindow();
+        let mut pt = POINT::default();
+        let _ = GetCursorPos(&mut pt);
+        // The move/size loop needs the screen position of the click in lParam (as winit's drag_window does).
+        let pos = ((pt.y as u16 as u32) << 16) | (pt.x as u16 as u32);
+        let _ = ReleaseCapture();
+        let _ = PostMessageW(Some(hwnd), WM_NCLBUTTONDOWN, WPARAM(hit as usize), LPARAM(pos as isize));
+    }
+}
+
 /// Call again after creating a window: winit may register raw input once more.
 pub fn reapply_raw_input_fix() {
     unregister_raw_input();
