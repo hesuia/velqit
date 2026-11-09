@@ -89,6 +89,8 @@ pub struct State {
     // remap tab
     draft_remaps: Vec<RemapRule>,
     capturing: Option<(usize, bool)>,
+    /// The main window has had the focus since it was shown (so losing it later means "switched away").
+    was_active: bool,
     // settings tab
     draft_hotkeys: Hotkeys,
     // bumped to disarm "really?" buttons
@@ -99,6 +101,7 @@ pub struct State {
 thread_local! {
     static STATE: RefCell<Option<State>> = const { RefCell::new(None) };
     static TIMER: RefCell<Option<Timer>> = const { RefCell::new(None) };
+    static BLUR_TIMER: RefCell<Option<Timer>> = const { RefCell::new(None) };
 }
 
 /// Runs `f` on the state. Returns `None` if the state is not ready or already borrowed
@@ -162,6 +165,7 @@ fn start(data: Data, start_hidden: bool, tab: i32) {
         note_rows: Vec::new(),
         note_wins: Vec::new(),
         capturing: None,
+        was_active: false,
         confirm_key: 0,
         focus_token: 0,
     };
@@ -174,6 +178,12 @@ fn start(data: Data, start_hidden: bool, tab: i32) {
         with_state(State::tick);
     });
     TIMER.with(|t| *t.borrow_mut() = Some(timer));
+    // Hide-on-blur: polls which window has the focus (a hotkey may show us before we are foreground).
+    let blur = Timer::default();
+    blur.start(TimerMode::Repeated, Duration::from_millis(150), || {
+        with_state(State::focus_check);
+    });
+    BLUR_TIMER.with(|t| *t.borrow_mut() = Some(blur));
     if !start_hidden {
         with_state(|s| {
             s.show(Tab::from_index(tab));
@@ -347,11 +357,28 @@ impl State {
         let w = self.win();
         let _ = w.show();
         w.window().set_minimized(false);
+        self.was_active = false;
+        platform::raise_main_window();
         // winit may re-register raw input when a window is created, which silences the keyboard hook.
         platform::reapply_raw_input_fix();
     }
 
+    /// Hides the window once another application takes the focus (if enabled). Our own windows,
+    /// such as a note window, count as ours. A remap recording in progress is never interrupted.
+    fn focus_check(&mut self) {
+        if !self.data.settings.hide_on_blur || !self.window_visible() {
+            self.was_active = false;
+            return;
+        }
+        match platform::foreground_is_own() {
+            Some(true) => self.was_active = true,
+            Some(false) if self.was_active && self.capturing.is_none() => self.hide(),
+            _ => {}
+        }
+    }
+
     fn hide(&mut self) {
+        self.was_active = false;
         self.stop_capture();
         if let Some(w) = &self.window {
             let _ = w.hide();

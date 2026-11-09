@@ -296,6 +296,8 @@ pub struct Settings {
     pub auto_backup: bool,
     /// Number of backup generations to keep.
     pub backup_keep: usize,
+    /// Hide the main window when another application gets the focus.
+    pub hide_on_blur: bool,
 }
 
 impl Default for Settings {
@@ -310,6 +312,7 @@ impl Default for Settings {
             excluded_apps: Vec::new(),
             auto_backup: true,
             backup_keep: 7,
+            hide_on_blur: false,
         }
     }
 }

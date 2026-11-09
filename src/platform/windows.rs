@@ -304,6 +304,49 @@ pub fn begin_window_drag(hit: i32) {
     }
 }
 
+/// Whether the foreground window belongs to this process (`None` while there is none).
+pub fn foreground_is_own() -> Option<bool> {
+    use windows::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowThreadProcessId};
+    unsafe {
+        let hwnd = GetForegroundWindow();
+        if hwnd.is_invalid() {
+            return None;
+        }
+        let mut pid = 0u32;
+        GetWindowThreadProcessId(hwnd, Some(&mut pid));
+        Some(pid == std::process::id())
+    }
+}
+
+/// Raises the main window (found by its title among this thread's windows) above the others and
+/// asks for the focus. `show()` alone does nothing when Slint already considers the window visible,
+/// e.g. when it was only covered by another application's window.
+pub fn raise_main_window() {
+    use windows::Win32::UI::WindowsAndMessaging::*;
+    unsafe extern "system" fn find(hwnd: HWND, lparam: LPARAM) -> windows::core::BOOL {
+        unsafe {
+            if window_title(hwnd) == "velqit" {
+                *(lparam.0 as *mut HWND) = hwnd;
+                return windows::core::BOOL(0);
+            }
+        }
+        windows::core::BOOL(1)
+    }
+    unsafe {
+        let mut main = HWND::default();
+        let _ = EnumThreadWindows(GetCurrentThreadId(), Some(find), LPARAM(&mut main as *mut HWND as isize));
+        if main.is_invalid() {
+            return;
+        }
+        if IsIconic(main).as_bool() {
+            let _ = ShowWindow(main, SW_RESTORE);
+        }
+        let _ = SetWindowPos(main, Some(HWND_TOPMOST), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+        let _ = SetWindowPos(main, Some(HWND_NOTOPMOST), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+        let _ = SetForegroundWindow(main);
+    }
+}
+
 /// Call again after creating a window: winit may register raw input once more.
 pub fn reapply_raw_input_fix() {
     unregister_raw_input();

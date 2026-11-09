@@ -8,6 +8,7 @@ export global SettingsTab {
     in property <bool> hk-changed;
     in-out property <bool> paste-after-select;
     in-out property <bool> record-files;
+    in-out property <bool> hide-on-blur;
     in-out property <int> history-limit: 300;
     in-out property <int> note-expire-days;
     in property <[string]> excluded;
@@ -94,6 +95,11 @@ export component SettingsTabView inherits ScrollView {
                     SpinBox { width: 150px; minimum: 10; maximum: 10000; value <=> SettingsTab.history-limit; edited => { SettingsTab.changed(); } }
                     Dim { text: "件　超えた分は古い順に削除（ピン留めは残る）"; vertical-alignment: center; }
                 }
+            }
+            Section {
+                title: "ウィンドウ";
+                desc: "メインウィンドウの表示のしかた。メモの別ウィンドウには影響しません。";
+                CheckBox { text: "ほかのウィンドウに切り替えたら自動で隠す"; checked <=> SettingsTab.hide-on-blur; toggled => { SettingsTab.changed(); } }
             }
             Section {
                 title: "メモ";

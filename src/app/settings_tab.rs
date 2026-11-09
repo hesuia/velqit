@@ -36,6 +36,7 @@ pub fn setup(w: &MainWindow) {
             let st = &mut s.data.settings;
             st.paste_after_select = c.get_paste_after_select();
             st.record_files = c.get_record_files();
+            st.hide_on_blur = c.get_hide_on_blur();
             st.history_limit = c.get_history_limit().max(10) as usize;
             st.note_expire_days = c.get_note_expire_days().max(0) as u32;
             s.data.trim_history();
@@ -101,6 +102,7 @@ impl State {
         c.set_hk_changed(self.draft_hotkeys != st.hotkeys);
         c.set_paste_after_select(st.paste_after_select);
         c.set_record_files(st.record_files);
+        c.set_hide_on_blur(st.hide_on_blur);
         c.set_history_limit(st.history_limit as i32);
         c.set_note_expire_days(st.note_expire_days as i32);
         c.set_excluded(strings(st.excluded_apps.clone()));
