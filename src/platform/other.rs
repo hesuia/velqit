@@ -1,4 +1,4 @@
-//! Fallback for platforms without a native backend yet (Linux support is planned).
+//! Fallback for platforms without a native backend yet (Linux has its own backend in `linux/`).
 
 use super::{Event, Waker};
 use crate::model::{Settings, Source};

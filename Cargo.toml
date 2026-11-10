@@ -29,6 +29,11 @@ windows = { version = "0.62", features = [
     "Win32_System_Registry",
 ] }
 
+[target.'cfg(target_os = "linux")'.dependencies]
+# Key remapping: grab keyboards via evdev, re-emit through uinput.
+evdev = "0.13"
+libc = "0.2"
+
 [build-dependencies]
 slint-build = "1.18.1"
 

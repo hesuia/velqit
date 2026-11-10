@@ -5,9 +5,14 @@ mod windows;
 #[cfg(windows)]
 use self::windows as backend;
 
-#[cfg(not(windows))]
+#[cfg(target_os = "linux")]
+mod linux;
+#[cfg(target_os = "linux")]
+use self::linux as backend;
+
+#[cfg(not(any(windows, target_os = "linux")))]
 mod other;
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "linux")))]
 use self::other as backend;
 
 // The contract every backend must fulfil. Listing it explicitly (instead of a glob) means a missing

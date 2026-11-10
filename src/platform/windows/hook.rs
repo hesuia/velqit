@@ -2,7 +2,7 @@
 
 use super::EVENTS;
 use crate::keys;
-use crate::remap::{Action, Engine};
+use crate::remap::{Action, Capture, Engine};
 use std::sync::Mutex;
 use windows::Win32::Foundation::*;
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
@@ -15,33 +15,6 @@ pub(super) const TAG_TEMP: usize = 0x5645_4C52;
 
 pub(super) static ENGINE: Mutex<Option<Engine>> = Mutex::new(None);
 pub(super) static CAPTURE: Mutex<Option<Capture>> = Mutex::new(None);
-
-/// Records a key combination for the remap editor. Keys are swallowed while recording.
-#[derive(Default)]
-pub(super) struct Capture {
-    pub(super) keys: Vec<u16>,
-    held: Vec<u16>,
-    pub(super) done: bool,
-}
-
-impl Capture {
-    fn feed(&mut self, vk: u16, down: bool) {
-        if self.done {
-            return;
-        }
-        if down {
-            if !self.held.contains(&vk) {
-                self.held.push(vk);
-                self.keys.retain(|&k| k != vk);
-                self.keys.push(vk);
-            }
-        } else {
-            self.held.retain(|&k| k != vk);
-            // Ignore releases of keys that were already down when recording started.
-            self.done = self.held.is_empty() && !self.keys.is_empty();
-        }
-    }
-}
 
 pub(super) fn send(actions: &[Action]) {
     if actions.is_empty() {

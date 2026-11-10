@@ -14,9 +14,10 @@ pub use window::{begin_window_drag, foreground_is_own, raise_main_window};
 
 use super::{Event, HotkeyAction, Waker};
 use crate::model::Settings;
+use crate::remap::Capture;
 use crate::remap::{Action, Engine};
 use crossbeam_channel::Sender;
-use hook::{CAPTURE, Capture, ENGINE, send};
+use hook::{CAPTURE, ENGINE, send};
 use hotkey::{HOTKEY_ERRORS, PENDING_HOTKEYS};
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicIsize, AtomicU32, Ordering};

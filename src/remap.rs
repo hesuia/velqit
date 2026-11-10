@@ -281,6 +281,33 @@ impl Engine {
     }
 }
 
+/// Records a key combination for the remap editor. Keys are swallowed while recording.
+#[derive(Default)]
+pub(super) struct Capture {
+    pub keys: Vec<u16>,
+    held: Vec<u16>,
+    pub done: bool,
+}
+
+impl Capture {
+    pub fn feed(&mut self, vk: u16, down: bool) {
+        if self.done {
+            return;
+        }
+        if down {
+            if !self.held.contains(&vk) {
+                self.held.push(vk);
+                self.keys.retain(|&k| k != vk);
+                self.keys.push(vk);
+            }
+        } else {
+            self.held.retain(|&k| k != vk);
+            // Ignore releases of keys that were already down when recording started.
+            self.done = self.held.is_empty() && !self.keys.is_empty();
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::Action::{Out, Temp};

@@ -1,6 +1,6 @@
 # CLAUDE.md
 
-velqit: clipboard history, snippets, notes and key remapping in one tray app (Rust + Slint, software renderer). Windows is the primary target; Linux only has the GUI and data features so far (hotkeys, remap, tray, paste and autostart are stubs in `platform/other.rs`).
+velqit: clipboard history, snippets, notes and key remapping in one tray app (Rust + Slint, software renderer). Windows is the primary target; Linux has the GUI, data features and key remapping (`platform/linux/remap.rs`: evdev grab + uinput, needs `input` group access); hotkeys, tray, paste and autostart are still stubs in `platform/linux/mod.rs`.
 
 ## Commands
 
@@ -17,9 +17,9 @@ Development happens in WSL; the Windows build is cross-compiled and run on the W
 ## Architecture
 
 **Platform layer** (`src/platform/`)
-- `mod.rs` defines `Event`, `HotkeyAction` and `Waker`, and re-exports an explicit list of items from the active backend (`windows/` or `other.rs`). Both backends must provide exactly those items, including the `AUTOSTART_SUPPORTED` / `CLIPBOARD_IDLE_POLL` constants; app code never uses `cfg!(windows)`.
+- `mod.rs` defines `Event`, `HotkeyAction` and `Waker`, and re-exports an explicit list of items from the active backend (`windows/`, `linux/` or `other.rs`). Both backends must provide exactly those items, including the `AUTOSTART_SUPPORTED` / `CLIPBOARD_IDLE_POLL` constants; app code never uses `cfg!(windows)`.
 - `windows/` owns one thread (`mod.rs`) with the low-level keyboard hook (`hook.rs`), `RegisterHotKey` (`hotkey.rs`) and the tray window (`tray.rs`). `window.rs` (drag, raise, foreground tracking, raw-input fix), `clipboard_owner.rs` and `autostart.rs` hold the rest.
-- `other.rs` is the stub for non-Windows.
+- `linux/` is the Linux backend (remap via evdev/uinput implemented, the rest stubs; keep all Linux-specific code here). `other.rs` is the all-stub fallback for any other OS.
 - `src/remap.rs` is the OS-independent remap engine (pure state machine, unit-tested). Platform code only feeds it key events and sends back the returned `Action`s. Add remap behavior and tests here, not in the backend.
 - `src/keys.rs` key names use Windows virtual-key codes; other backends must translate.
 
