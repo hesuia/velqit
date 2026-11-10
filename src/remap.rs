@@ -7,8 +7,10 @@
 //! - `Henkan+H` → `Left`: a non-modifier "prefix" key works as a layer while held. Tapping
 //!   it alone still sends the key itself (or its own plain rule) on release.
 //! - `Ctrl+H` → `Backspace`: modifiers in the trigger are released while the output is held.
-//! - Output may carry modifiers (`Ctrl+Left`). Modifiers held but not part of the trigger
-//!   pass through, so `Shift+Henkan+H` gives `Shift+Left`.
+//! - Output may carry modifiers (`Ctrl+Left`). For plain-key and prefix rules, modifiers held
+//!   but not part of the trigger pass through, so `Shift+Henkan+H` gives `Shift+Left`. A rule
+//!   with modifiers in its trigger needs exactly those modifiers: `Win+S` doesn't match
+//!   `Win+Shift+S`, which goes to the OS untouched.
 
 #![cfg_attr(not(windows), allow(dead_code))]
 
@@ -229,6 +231,9 @@ impl Engine {
         self.rules
             .iter()
             .filter(|r| r.key == vk && r.mods & !held == 0)
+            // A rule with modifiers in its trigger needs exactly those modifiers, so that
+            // `Win+S` doesn't hijack `Win+Shift+S`. Plain rules let extra modifiers through.
+            .filter(|r| r.mods == 0 || held & !r.mods == 0)
             .filter(|r| match r.prefix {
                 Some(p) => with_prefix && self.prefix_held[p as usize],
                 None => true,
@@ -401,6 +406,20 @@ mod tests {
         assert_eq!(e.handle(LSHIFT, true), None);
         e.handle(HENKAN, true);
         assert_eq!(e.handle(H, true), Some(vec![Out(LEFT, true)]), "Shift stays down: Shift+Left");
+    }
+
+    #[test]
+    fn modifier_rule_needs_exact_modifiers() {
+        let mut e = engine(&[("Ctrl+H", "Backspace"), ("Win+S", "Win+PrintScreen")]);
+        e.handle(LCTRL, true);
+        assert!(e.handle(H, true).is_some(), "exact Ctrl+H matches");
+        e.handle(H, false);
+        e.handle(LSHIFT, true);
+        assert_eq!(e.handle(H, true), None, "Ctrl+Shift+H is not Ctrl+H");
+        e.handle(H, false);
+        e.handle(LCTRL, false);
+        e.handle(0x5B, true);
+        assert_eq!(e.handle(0x53, true), None, "Win+Shift+S is not Win+S");
     }
 
     #[test]
