@@ -4,8 +4,9 @@ version = "0.1.0"
 edition = "2024"
 
 [dependencies]
-# Software renderer only (CPU drawing, ~7MB resident). Run scripts/apply-slint-patch.sh once after cloning.
-slint = { version = "1.18.1", default-features = false, features = ["std", "compat-1-2", "backend-winit", "renderer-software"] }
+# Renderers are chosen at startup (Settings.renderer, see main.rs). Software (CPU drawing, ~10MB resident) is the default;
+# femtovg (OpenGL) is compiled in as an option. Run scripts/apply-slint-patch.sh once after cloning.
+slint = { version = "1.18.1", default-features = false, features = ["std", "compat-1-2", "backend-winit", "renderer-software", "renderer-femtovg"] }
 arboard = "3.7"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

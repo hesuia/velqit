@@ -291,7 +291,12 @@ pub struct Settings {
     pub backup_keep: usize,
     /// Hide the main window when another application gets the focus.
     pub hide_on_blur: bool,
+    /// Slint renderer, applied at startup: one of `RENDERERS`.
+    pub renderer: String,
 }
+
+/// Renderer names accepted by `Settings::renderer` (first is the default).
+pub const RENDERERS: [&str; 2] = ["software", "femtovg"];
 
 impl Default for Settings {
     fn default() -> Self {
@@ -306,6 +311,7 @@ impl Default for Settings {
             auto_backup: true,
             backup_keep: 7,
             hide_on_blur: false,
+            renderer: RENDERERS[0].into(),
         }
     }
 }

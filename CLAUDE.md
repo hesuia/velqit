@@ -4,7 +4,7 @@ velqit: clipboard history, snippets, notes and key remapping in one tray app (Ru
 
 ## Commands
 
-**After cloning, run `scripts/apply-slint-patch.sh` once.** It downloads `i-slint-core` into `vendor/` (untracked) and applies `patches/i-slint-core-1.18.1.patch` (IME composition drawing); `Cargo.toml` points `[patch.crates-io]` at it. Re-run it when bumping slint, and update the version/patch in the script.
+**After cloning, run `scripts/apply-slint-patch.sh` once.** It downloads `i-slint-core` into `vendor/` (untracked) and applies `patches/i-slint-core-1.18.1.patch` (IME composition drawing; TAB drawn as ~4 spaces instead of the missing-glyph box); `Cargo.toml` points `[patch.crates-io]` at it. Re-run it when bumping slint, and update the version/patch in the script.
 
 Development happens in WSL; the Windows build is cross-compiled and run on the Windows host.
 
@@ -42,7 +42,7 @@ Development happens in WSL; the Windows build is cross-compiled and run on the W
 
 - winit registers raw keyboard input at startup, which silently stops our `WH_KEYBOARD_LL` hook from being called. `Platform::start` removes that registration (`unregister_raw_input` in `windows/window.rs`) and `platform::window_created()` repeats it after a window is created or shown. It must run after the event loop exists. Do not remove it.
 - Injected keys carry `dwExtraInfo` tags (`TAG_OUT` / `TAG_TEMP`, in `windows/hook.rs`) so the hook ignores them. `TAG_OUT` events are reported back to the engine as held keys; `TAG_TEMP` (modifier tweaks, paste) are not. Never hold the `ENGINE` lock while calling `SendInput`.
-- Only the software renderer is enabled (`renderer-software`), on purpose: ~10 MB resident vs ~90 MB with OpenGL. Enabling another renderer makes it the default and loses that.
+- The renderer is chosen at startup, not later: `select_renderer` in `main.rs` calls `BackendSelector` from `Settings.renderer` (`software` default, `femtovg`; `--renderer NAME` overrides for one run). Slint cannot switch after the first window, so the Settings combo only takes effect on restart. Always select explicitly: with several renderers compiled in, the default would no longer be software, and OpenGL costs ~90 MB resident vs ~10 MB.
 - Slint struct/global fields are kebab-case in `.slint` and snake_case in Rust. Never call into `with_state` while already inside it (a Slint setter that fires a callback synchronously would re-enter); `with_state` returns `None` instead of panicking in that case.
 - Text fields that the user types in are bound two-way to a global (`text <=> Snip.body`) and only (re)loaded from Rust when the selection changes, otherwise the cursor jumps.
 - Don't use emoji in the UI; use plain text or `★ ☆ ×`. The font is `Yu Gothic UI` (Windows).

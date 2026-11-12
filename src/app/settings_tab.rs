@@ -1,6 +1,6 @@
 use super::text::strings;
 use super::{State, with_state};
-use crate::model::Data;
+use crate::model::{Data, RENDERERS};
 use crate::{MainWindow, SettingsTab, clipboard, platform};
 use slint::ComponentHandle;
 
@@ -42,6 +42,15 @@ pub fn setup(w: &MainWindow) {
             s.data.trim_history();
             clipboard::configure(&s.data.settings);
             s.dirty = true;
+        });
+    });
+    c.on_renderer_selected(|i| {
+        with_state(|s| {
+            if let Some(r) = RENDERERS.get(i as usize) {
+                s.data.settings.renderer = (*r).into();
+                s.dirty = true;
+                s.settings_refresh();
+            }
         });
     });
     c.on_exclude_remove(|i| {
@@ -110,5 +119,8 @@ impl State {
         c.set_last_source(last.into());
         c.set_autostart(platform::autostart_enabled());
         c.set_data_dir(Data::dir().display().to_string().into());
+        c.set_renderers(strings(RENDERERS.iter().map(|r| r.to_string()).collect::<Vec<_>>()));
+        c.set_renderer_index(RENDERERS.iter().position(|r| *r == st.renderer).unwrap_or(0) as i32);
+        c.set_renderer_restart(crate::ACTIVE_RENDERER.get().is_some_and(|a| *a != st.renderer));
     }
 }

@@ -1,4 +1,4 @@
-import { LineEdit, CheckBox, SpinBox, ScrollView, Palette } from "std-widgets.slint";
+import { LineEdit, CheckBox, SpinBox, ScrollView, ComboBox, Palette } from "std-widgets.slint";
 import { Btn, Dim, Section, DangerButton, ApplyBar } from "common.slint";
 
 export global SettingsTab {
@@ -18,6 +18,10 @@ export global SettingsTab {
     in-out property <bool> autostart;
     in property <bool> autostart-supported;
     in property <string> data-dir;
+    in property <[string]> renderers;
+    in-out property <int> renderer-index;
+    in property <bool> renderer-restart;
+    callback renderer-selected(int);
     callback hk-edited();
     callback hk-apply();
     callback hk-revert();
@@ -100,6 +104,20 @@ export component SettingsTabView inherits ScrollView {
                 title: "ウィンドウ";
                 desc: "メインウィンドウの表示のしかた。メモの別ウィンドウには影響しません。";
                 CheckBox { text: "ほかのウィンドウに切り替えたら自動で隠す"; checked <=> SettingsTab.hide-on-blur; toggled => { SettingsTab.changed(); } }
+                HorizontalLayout {
+                    spacing: 8px;
+                    Text { text: "描画方式"; vertical-alignment: center; }
+                    ComboBox {
+                        width: 150px;
+                        model: SettingsTab.renderers;
+                        current-index: SettingsTab.renderer-index;
+                        selected(_) => { SettingsTab.renderer-selected(self.current-index); }
+                    }
+                    Dim {
+                        text: SettingsTab.renderer-restart ? "velqit を再起動すると切り替わります" : "software は省メモリ、femtovg は GPU 描画";
+                        vertical-alignment: center;
+                    }
+                }
             }
             Section {
                 title: "メモ";
