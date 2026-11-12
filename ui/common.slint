@@ -197,17 +197,56 @@ export component ItemList inherits Rectangle {
                 color: Palette.foreground.with-alpha(0.55);
             }
             if !it.header: Rectangle {
+                property <length> menu-x;
+                property <length> menu-y;
                 background: i == root.selected ? Palette.selection-background.with-alpha(0.45) : (ta.has-hover ? Palette.foreground.with-alpha(0.08) : transparent);
                 border-radius: 4px;
                 ta := TouchArea {
                     clicked => { root.clicked(i); }
                     double-clicked => { root.double-clicked(i); }
+                    pointer-event(e) => {
+                        if root.menu && e.button == PointerEventButton.right && e.kind == PointerEventKind.up {
+                            menu-x = self.mouse-x;
+                            menu-y = self.mouse-y;
+                            menu-popup.show();
+                        }
+                    }
                 }
-                if root.menu: ContextMenuArea {
-                    Menu {
-                        MenuItem { title: root.choose-label; activated => { root.menu-choose(i); } }
-                        MenuItem { title: it.star == 1 ? "ピン留めを外す" : "ピン留めする"; activated => { root.menu-pin(i); } }
-                        MenuItem { title: "削除"; activated => { root.menu-delete(i); } }
+                menu-popup := PopupWindow {
+                    x: menu-x;
+                    y: menu-y;
+                    width: 150px;
+                    close-policy: close-on-click-outside;
+                    Rectangle {
+                        background: Palette.background;
+                        border-width: 1px;
+                        border-color: Palette.foreground.with-alpha(0.25);
+                        border-radius: 6px;
+                        VerticalLayout {
+                            padding: 4px;
+                            for entry[k] in [
+                                { label: root.choose-label },
+                                { label: it.star == 1 ? "ピン留めを外す" : "ピン留めする" },
+                                { label: "削除" },
+                            ]: Rectangle {
+                                height: 28px;
+                                background: mta.has-hover ? Palette.selection-background.with-alpha(0.45) : transparent;
+                                border-radius: 4px;
+                                Text {
+                                    x: 10px;
+                                    text: entry.label;
+                                    vertical-alignment: center;
+                                    color: k == 2 ? #e05050 : Palette.foreground;
+                                }
+                                mta := TouchArea {
+                                    clicked => {
+                                        if k == 0 { root.menu-choose(i); }
+                                        else if k == 1 { root.menu-pin(i); }
+                                        else { root.menu-delete(i); }
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
                 HorizontalLayout {

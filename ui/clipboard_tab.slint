@@ -142,7 +142,13 @@ component ListPane inherits NavScope {
     nav(d) => { Clip.nav(d); }
     enter => { Clip.enter(); }
     tab => { return Clip.sugg-accept(); }
-    pre-enter => { return Clip.sugg-accept(); }
+    // The search box swallows Enter, so choosing happens here, before it sees the key.
+    pre-enter => {
+        if Clip.sugg-accept() { return true; }
+        if Clip.editing { return false; }
+        Clip.enter();
+        return true;
+    }
     VerticalLayout {
     spacing: 6px;
     search := LineEdit {

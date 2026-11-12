@@ -512,12 +512,10 @@ impl State {
         // A reused history entry carries its own source, so its origin is kept.
         self.data.push_item(entry.kind, entry.text, entry.source);
         self.dirty = true;
+        // Choosing always closes the window; whether it also pastes is a setting.
+        self.hide();
         if self.data.settings.paste_after_select {
-            self.hide();
             self.platform.paste_to_previous(cursor_back);
-        } else {
-            self.set_status("コピーしました");
-            self.refresh_tab();
         }
     }
 
