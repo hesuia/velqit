@@ -6,7 +6,7 @@ disable-model-invocation: true
 
 Verify the current change on Windows.
 
-1. `cargo test`, `cargo clippy`, `cargo clippy --target x86_64-pc-windows-gnu` must be clean.
+1. Tests and clippy (both targets) must be clean: run the `audit` subagent unless it already passed on the current changes. Don't run `cargo test` / `cargo clippy` in the main session.
 2. Check for a running instance: `powershell.exe -NoProfile -Command "Get-Process velqit* | Select Id,StartTime,Path"`. The user may be using it. If one is running, ask before stopping it (the single-instance mutex otherwise makes the new launch exit silently, and the exe can't be overwritten while running).
 3. Back up the real data before any test that writes settings: copy `/mnt/c/Users/*/AppData/Roaming/velqit/data/data.json` to the scratchpad, and restore it (verify with `cmp`) when done. Never overwrite it without a backup.
 4. `cargo build --profile fast --target x86_64-pc-windows-gnu` (no LTO, quicker; use `--release` when handing over a release build), then copy `target/x86_64-pc-windows-gnu/fast/velqit.exe` (or `release/`) to `/mnt/c/Users/Public/velqit-test/`.
