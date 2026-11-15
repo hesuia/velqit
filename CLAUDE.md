@@ -49,8 +49,6 @@ Development happens in WSL; the Windows build is cross-compiled and run on the W
 
 ## Delegation (keep the main context small)
 
-The main session runs on Sonnet with Opus as advisor (`.claude/settings.json`). The subagents in `.claude/agents/` run on Haiku; delegating to them is standing instruction, no need to ask:
-
 - Codebase searches go to subagents, not the main session: `search` for "where / how does X work" exploration, `grep` for every definition and call site of a symbol. Only Read a file directly when you are about to edit it and already know where.
 - Tests and checks go to `audit`: after editing Rust code (or anything that can affect tests/clippy), run `cargo fmt` yourself, then `audit` (`cargo test`, `cargo clippy` on both targets, diff review) before committing. Skip `audit` when the change cannot affect them, e.g. only `.slint` / docs / scripts changed and the Windows build already compiled. It runs in the working tree (no worktree) and only reports, so don't edit files while it runs. Don't run `cargo test` / `cargo clippy` in the main session.
 - Exceptions: `cargo fmt`, `cargo build` for `/windows-test`, and quick one-off commands whose output you need in full.
