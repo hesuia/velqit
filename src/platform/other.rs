@@ -66,4 +66,8 @@ pub fn foreground_is_own() -> Option<bool> {
     None
 }
 
-pub fn raise_main_window() {}
+pub fn initial_window_origin(_w: i32, _h: i32) -> Option<(i32, i32)> {
+    None
+}
+
+pub fn raise_main_window(_center: bool) {}

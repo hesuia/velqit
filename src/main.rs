@@ -16,7 +16,9 @@ fn main() {
     if !platform::ensure_single_instance() {
         return;
     }
-    let start_hidden = std::env::args().any(|a| a == "--hidden");
+    // velqit always starts without a window; it opens on a hotkey or a tray click. Only the debug
+    // aids `--tab` / `--open-note` open one at startup.
+    let start_hidden = !std::env::args().any(|a| a == "--tab" || a == "--open-note");
     // Debug aid: `--tab N` opens on that tab (0 = clipboard ... 5 = settings).
     let tab = std::env::args().skip_while(|a| a != "--tab").nth(1).and_then(|n| n.parse().ok()).unwrap_or(0);
     let data = model::Data::load();

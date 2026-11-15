@@ -19,7 +19,7 @@ use self::other as backend;
 // or renamed item fails to compile on that target, and backend internals do not leak out.
 pub use backend::{
     AUTOSTART_SUPPORTED, CLIPBOARD_IDLE_POLL, Platform, autostart_enabled, begin_window_drag, clipboard_is_sensitive, clipboard_source, ensure_single_instance,
-    foreground_is_own, raise_main_window, set_autostart, window_created,
+    foreground_is_own, initial_window_origin, raise_main_window, set_autostart, window_created,
 };
 
 /// Called from background threads after they queue something for the UI thread.

@@ -1,6 +1,6 @@
 //! The Slint side: owns the shared data, creates windows lazily and reacts to platform events.
 //!
-//! No window exists until the first hotkey / tray action (or startup without `--hidden`),
+//! No window exists until the first hotkey / tray action (startup opens none, except with the debug aids `--tab` / `--open-note`),
 //! which keeps the resident memory of a hidden tray app small. Each tab has its own module with
 //! a `setup` (registers the Slint callbacks once) and a `refresh` (pushes data into the UI).
 //! All UI state lives in `State`, reached through the thread-local `STATE`.
@@ -91,6 +91,8 @@ pub struct State {
     capturing: Option<(usize, bool)>,
     /// The main window has had the focus since it was shown (so losing it later means "switched away").
     was_active: bool,
+    /// The main window has been given its initial position.
+    placed: bool,
     // settings tab
     draft_hotkeys: Hotkeys,
     // bumped to disarm "really?" buttons
@@ -165,6 +167,7 @@ fn start(data: Data, start_hidden: bool, tab: i32) {
         note_wins: Vec::new(),
         capturing: None,
         was_active: false,
+        placed: false,
         confirm_key: 0,
         focus_token: 0,
     };
@@ -350,10 +353,36 @@ impl State {
         // A hotkey should always show the newest items.
         self.clip_filter = ClipFilter::default();
         self.go(tab);
+        // A window that was hidden always reappears at the same place (screen center).
+        let was_hidden = !self.window_visible();
+        let first = !std::mem::replace(&mut self.placed, true);
         let w = self.win();
+        if first {
+            // Before its first show the native window does not exist and `size()` is not
+            // reliable (it can be 0), so use the size from main.slint (`preferred-width/height`).
+            // Slint creates the window at the position set here.
+            if let Some((x, y)) = platform::initial_window_origin(900, 540) {
+                w.window().set_position(slint::PhysicalPosition::new(x, y));
+            }
+        }
         let _ = w.show();
         w.window().set_minimized(false);
-        platform::raise_main_window();
+        platform::raise_main_window(was_hidden);
+        if first {
+            // Slint creates the native window later, from the event loop, so the raise above found
+            // nothing and the window has no keyboard focus (Esc would not work). Raise again once
+            // it exists; try twice in case the first attempt is still too early.
+            for ms in [60, 300] {
+                Timer::single_shot(Duration::from_millis(ms), || {
+                    with_state(|s| {
+                        if s.window_visible() {
+                            platform::raise_main_window(false);
+                            s.was_active = platform::foreground_is_own() == Some(true);
+                        }
+                    });
+                });
+            }
+        }
         // Only a later switch away counts; the raise may not have taken effect yet.
         self.was_active = platform::foreground_is_own() == Some(true);
         // winit may re-register raw input when a window is created, which silences the keyboard hook.

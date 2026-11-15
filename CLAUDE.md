@@ -28,7 +28,7 @@ Development happens in WSL; the Windows build is cross-compiled and run on the W
 - One `*_tab.rs` per tab with `setup` (registers callbacks once) and `*_refresh` (pushes data into the globals).
 - `markdown.rs` turns note text into preview blocks; `text.rs` has formatting helpers.
 - Background threads (platform, clipboard watcher) never touch the UI; they queue work and call a `Waker`, which does `invoke_from_event_loop(pump)`.
-- No window exists until the first hotkey / tray action (keeps a hidden tray app small). Debug aids: `--hidden`, `--tab N`, `--open-note`.
+- No window exists until the first hotkey / tray action (keeps a hidden tray app small). Startup never opens a window. Debug aids (these do open one at startup): `--tab N`, `--open-note`.
 
 **UI** (`ui/*.slint`)
 - `main.slint` (window, tab bar, hint/status bar), `common.slint` (shared pieces: `Section`, `ItemList`, `ConfirmButton`, `ApplyBar`, `Chip`, ...), one `*_tab.slint` per tab, `note_window.slint`.

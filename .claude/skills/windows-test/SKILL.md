@@ -14,4 +14,4 @@ Verify the current change on Windows.
    - Key input: `keybd_event` via `Add-Type` P/Invoke.
    - UI: `SetForegroundWindow` + `GetWindowRect` + `CopyFromScreen` to save a PNG, then Read it. `SetProcessDPIAware` first so coordinates are real pixels.
    - Key-behavior tests: a WinForms form with a TextBox in the foreground, send keys, compare `.Text`.
-6. Clean up: stop test instances, delete the scripts/PNGs, restore data.json, and relaunch the user's instance with `--hidden` if you stopped it.
+6. Clean up: stop test instances, delete the scripts/PNGs, restore data.json, and relaunch the user's instance if you stopped it.

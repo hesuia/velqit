@@ -10,7 +10,7 @@ mod window;
 
 pub use autostart::{autostart_enabled, set_autostart};
 pub use clipboard_owner::{clipboard_is_sensitive, clipboard_source};
-pub use window::{begin_window_drag, foreground_is_own, raise_main_window};
+pub use window::{begin_window_drag, foreground_is_own, initial_window_origin, raise_main_window};
 
 use super::{Event, HotkeyAction, Waker};
 use crate::model::Settings;

@@ -20,7 +20,7 @@ pub fn autostart_enabled() -> bool {
     }
 }
 
-/// Adds or removes the per-user `Run` entry that starts velqit hidden at login.
+/// Adds or removes the per-user `Run` entry that starts velqit at login (it never opens a window by itself).
 pub fn set_autostart(enable: bool) -> Result<(), String> {
     use windows::Win32::System::Registry::*;
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
@@ -28,7 +28,7 @@ pub fn set_autostart(enable: bool) -> Result<(), String> {
         let mut key = HKEY::default();
         RegOpenKeyExW(HKEY_CURRENT_USER, RUN_KEY, None, KEY_SET_VALUE, &mut key).ok().map_err(|e| e.to_string())?;
         let result = if enable {
-            let cmd = format!("\"{}\" --hidden", exe.display());
+            let cmd = format!("\"{}\"", exe.display());
             let bytes: Vec<u8> = cmd.encode_utf16().chain([0]).flat_map(u16::to_le_bytes).collect();
             RegSetValueExW(key, RUN_VALUE, None, REG_SZ, Some(&bytes)).ok()
         } else {

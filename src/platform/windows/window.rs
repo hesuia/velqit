@@ -56,10 +56,31 @@ pub fn foreground_is_own() -> Option<bool> {
     }
 }
 
+/// Top-left position that centers a window of `w` x `h` (96-dpi pixels, scaled here by the system
+/// DPI) in the primary work area. Used before the first show: Slint creates the native window
+/// later, from the event loop, so `raise_main_window` cannot find it yet.
+pub fn initial_window_origin(w: i32, h: i32) -> Option<(i32, i32)> {
+    use windows::Win32::Graphics::Gdi::{GetDC, GetDeviceCaps, LOGPIXELSX, ReleaseDC};
+    unsafe {
+        let dc = GetDC(None);
+        let dpi = if dc.is_invalid() { 96 } else { GetDeviceCaps(Some(dc), LOGPIXELSX) };
+        if !dc.is_invalid() {
+            ReleaseDC(None, dc);
+        }
+        let dpi = if dpi > 0 { dpi } else { 96 };
+        let (w, h) = (w * dpi / 96, h * dpi / 96);
+        let mut work = RECT::default();
+        SystemParametersInfoW(SPI_GETWORKAREA, 0, Some(&mut work as *mut RECT as *mut _), SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0)).ok()?;
+        Some((work.left + ((work.right - work.left) - w) / 2, work.top + ((work.bottom - work.top) - h) / 2))
+    }
+}
+
 /// Raises the main window (found by its title among this thread's windows) above the others and
 /// asks for the focus. `show()` alone does nothing when Slint already considers the window visible,
-/// e.g. when it was only covered by another application's window.
-pub fn raise_main_window() {
+/// e.g. when it was only covered by another application's window. With `center` the window is
+/// first moved (never resized) to the middle of the primary work area, so it opens at a fixed
+/// place. The very first show is placed by `initial_window_origin` instead.
+pub fn raise_main_window(center: bool) {
     use windows::Win32::UI::WindowsAndMessaging::*;
     unsafe extern "system" fn find(hwnd: HWND, lparam: LPARAM) -> windows::core::BOOL {
         unsafe {
@@ -78,6 +99,17 @@ pub fn raise_main_window() {
         }
         if IsIconic(main).as_bool() {
             let _ = ShowWindow(main, SW_RESTORE);
+        }
+        if center {
+            let mut rc = RECT::default();
+            let mut work = RECT::default();
+            if GetWindowRect(main, &mut rc).is_ok()
+                && SystemParametersInfoW(SPI_GETWORKAREA, 0, Some(&mut work as *mut RECT as *mut _), SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0)).is_ok()
+            {
+                let x = work.left + ((work.right - work.left) - (rc.right - rc.left)) / 2;
+                let y = work.top + ((work.bottom - work.top) - (rc.bottom - rc.top)) / 2;
+                let _ = SetWindowPos(main, None, x, y, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+            }
         }
         let _ = SetWindowPos(main, Some(HWND_TOPMOST), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
         let _ = SetWindowPos(main, Some(HWND_NOTOPMOST), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
