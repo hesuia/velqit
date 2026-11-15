@@ -1,6 +1,7 @@
 use super::text::{model_of, one_line, strings, truncate};
 use super::{State, Tab, with_state};
-use crate::model::{self, ClipKind, Snippet};
+use crate::history::ClipId;
+use crate::model::{self, ClipEntry, ClipKind, Snippet};
 use crate::search;
 use crate::{Clip, KV, ListItem, MainWindow};
 use slint::ComponentHandle;
@@ -20,24 +21,14 @@ const PERIOD_ENTRIES: [(&str, &str); 3] = [("今日", "in:today"), ("7日以内"
 const STATE_ENTRIES: [(&str, &str); 2] = [("ピン留めのみ", "is:pin"), ("編集済みのみ", "is:edited")];
 /// How many source apps are offered for completion.
 const SUGGEST_APPS: usize = 30;
-
-/// Source apps in the history with their entry counts, most frequent first.
-fn top_apps(history: &[model::ClipEntry]) -> Vec<(String, usize)> {
-    let mut map = std::collections::BTreeMap::<&str, usize>::new();
-    for e in history.iter().filter(|e| !e.source.app.is_empty()) {
-        *map.entry(e.source.app.as_str()).or_default() += 1;
-    }
-    let mut v: Vec<(String, usize)> = map.into_iter().map(|(a, n)| (a.to_string(), n)).collect();
-    v.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
-    v.truncate(SUGGEST_APPS);
-    v
-}
+/// At most this many matching entries are listed; the rest are only counted (narrow the search to reach them).
+const ROW_LIMIT: usize = 2000;
 
 /// Every search token that can be completed, with a short description: the keys first, then
-/// the values grouped as type, app, period, state.
-fn token_candidates(history: &[model::ClipEntry]) -> Vec<(String, String)> {
+/// the values grouped as type, app, period, state. `apps` are source apps with entry counts.
+fn token_candidates(apps: Vec<(String, usize)>) -> Vec<(String, String)> {
     let keys = [("type:", "種類"), ("app:", "コピー元"), ("in:", "期間"), ("is:", "状態")];
-    let apps = top_apps(history).into_iter().map(|(a, n)| (format!("app:{a}"), format!("{n}件")));
+    let apps = apps.into_iter().map(|(a, n)| (format!("app:{a}"), format!("{n}件")));
     let value = |(l, t): &(&str, &str)| (t.to_string(), l.to_string());
     keys.iter()
         .map(|(k, d)| (k.to_string(), d.to_string()))
@@ -127,8 +118,8 @@ pub fn setup(w: &MainWindow) {
     });
     c.on_clear_unpinned(|| {
         with_state(|s| {
-            s.data.history.retain(|e| e.pinned);
-            s.dirty = true;
+            let r = s.history.clear_unpinned();
+            s.db(r);
             s.clip_refresh();
         });
     });
@@ -137,28 +128,26 @@ pub fn setup(w: &MainWindow) {
     });
     c.on_toggle_pin(|| {
         with_state(|s| {
-            if let Some(i) = s.clip_current() {
-                let e = &mut s.data.history[i];
-                e.pinned = !e.pinned;
-                s.dirty = true;
+            if let Some(e) = s.clip_entry() {
+                let r = s.history.set_pinned(e.id, !e.pinned);
+                s.db(r);
                 s.clip_refresh();
             }
         });
     });
     c.on_delete_entry(|| {
         with_state(|s| {
-            if let Some(i) = s.clip_current() {
-                s.data.history.remove(i);
-                s.dirty = true;
+            if let Some(id) = s.clip_current() {
+                let r = s.history.delete(id);
+                s.db(r);
                 s.clip_refresh();
             }
         });
     });
     c.on_start_edit(|| {
         with_state(|s| {
-            if let Some(i) = s.clip_current() {
-                let e = &s.data.history[i];
-                s.clip_edit = Some((e.kind, e.text.clone()));
+            if let Some(e) = s.clip_entry() {
+                s.clip_edit = Some(e.id);
                 s.win().global::<Clip>().set_edit_text(e.text.as_str().into());
                 s.clip_refresh();
                 s.refresh_shell();
@@ -167,10 +156,10 @@ pub fn setup(w: &MainWindow) {
     });
     c.on_save_edit(|| {
         with_state(|s| {
-            if let Some(i) = s.clip_current() {
-                let text = s.win().global::<Clip>().get_edit_text().to_string();
-                s.data.history[i].edit(text);
-                s.dirty = true;
+            if let Some(mut e) = s.clip_entry() {
+                e.edit(s.win().global::<Clip>().get_edit_text().to_string());
+                let r = s.history.update(&e);
+                s.db(r);
             }
             s.clip_edit = None;
             s.clip_refresh();
@@ -179,20 +168,20 @@ pub fn setup(w: &MainWindow) {
     });
     c.on_save_edit_new(|| {
         with_state(|s| {
-            if let Some(i) = s.clip_current() {
+            let mut added = None;
+            if let Some(e) = s.clip_entry() {
                 let text = s.win().global::<Clip>().get_edit_text().to_string();
-                let (kind, source) = (s.data.history[i].kind, s.data.history[i].source.clone());
-                s.data.push_item(kind, text, source);
-                s.dirty = true;
-                s.set_status("新しい項目として保存しました");
+                let r = s.history.push(e.kind, text, e.source, s.data.settings.history_limit);
+                added = s.db(r);
+                if added.is_some() {
+                    s.set_status("新しい項目として保存しました");
+                }
             }
             s.clip_edit = None;
+            // Select the new (or moved) entry if the filters let it show.
+            s.clip_follow = added;
             s.clip_refresh();
-            // The new (or moved) entry is history[0]; select it if the filters let it show.
-            if let Some(p) = s.clip_items.iter().position(|&h| h == 0) {
-                s.clip_sel = p;
-                s.clip_refresh();
-            }
+            s.clip_follow = None;
             s.refresh_shell();
         });
     });
@@ -223,17 +212,17 @@ pub fn setup(w: &MainWindow) {
     });
     c.on_revert(|| {
         with_state(|s| {
-            if let Some(i) = s.clip_current() {
-                s.data.history[i].revert();
-                s.dirty = true;
+            if let Some(mut e) = s.clip_entry() {
+                e.revert();
+                let r = s.history.update(&e);
+                s.db(r);
                 s.clip_refresh();
             }
         });
     });
     c.on_to_snippet(|| {
         with_state(|s| {
-            let Some(i) = s.clip_current() else { return };
-            let e = &s.data.history[i];
+            let Some(e) = s.clip_entry() else { return };
             let name = one_line(e.text.lines().find(|l| !l.trim().is_empty()).unwrap_or("新しいスニペット"), 30);
             let sn = Snippet::new(name, e.text.clone(), e.source.clone());
             s.data.snippets.push(sn);
@@ -244,16 +233,15 @@ pub fn setup(w: &MainWindow) {
     });
     c.on_to_note(|| {
         with_state(|s| {
-            let Some(i) = s.clip_current() else { return };
-            let (body, source) = (s.data.history[i].text.clone(), s.data.history[i].source.clone());
-            s.new_note(body, source);
+            let Some(e) = s.clip_entry() else { return };
+            s.new_note(e.text, e.source);
             s.go(Tab::Notes);
         });
     });
     c.on_filter_app(|| {
         with_state(|s| {
-            if let Some(i) = s.clip_current() {
-                let token = format!("app:{}", s.data.history[i].source.app);
+            if let Some(e) = s.clip_entry() {
+                let token = format!("app:{}", e.source.app);
                 s.clip_set_query(search::toggle_token(&s.clip_filter.query, &token));
             }
         });
@@ -267,33 +255,34 @@ enum Row {
 }
 
 impl State {
-    /// History index of the entry under the cursor.
-    pub(super) fn clip_current(&self) -> Option<usize> {
+    /// Id of the entry under the cursor.
+    pub(super) fn clip_current(&self) -> Option<ClipId> {
         self.clip_items.get(self.clip_sel).copied()
     }
 
+    /// The entry under the cursor, read from the database.
+    fn clip_entry(&self) -> Option<ClipEntry> {
+        self.clip_current().and_then(|id| self.history.get(id).ok().flatten())
+    }
+
     fn clip_choose_selected(&mut self) {
-        if let Some(i) = self.clip_current() {
-            let entry = self.data.history[i].clone();
-            self.choose_entry(entry, 0);
+        if let Some(e) = self.clip_entry() {
+            self.choose_entry(e, 0);
         }
     }
 
     fn clip_row_action(&mut self, row: i32, action: Row) {
         let Some(k) = self.clip_rows.get(row as usize).copied().flatten() else { return };
-        let i = self.clip_items[k];
-        match action {
+        let Some(e) = self.history.get(self.clip_items[k]).ok().flatten() else { return };
+        let r = match action {
             Row::Choose => {
-                let entry = self.data.history[i].clone();
-                self.choose_entry(entry, 0);
+                self.choose_entry(e, 0);
                 return;
             }
-            Row::Pin => self.data.history[i].pinned = !self.data.history[i].pinned,
-            Row::Delete => {
-                self.data.history.remove(i);
-            }
-        }
-        self.dirty = true;
+            Row::Pin => self.history.set_pinned(e.id, !e.pinned),
+            Row::Delete => self.history.delete(e.id),
+        };
+        self.db(r);
         self.clip_refresh();
     }
 
@@ -321,58 +310,79 @@ impl State {
     /// Search, filters, the history list and the detail pane.
     pub fn clip_refresh(&mut self) {
         let now = model::now();
-        let history = &self.data.history;
-        let mut items: Vec<usize> = {
-            let matches = self.clip_filter.matcher(now);
-            (0..history.len()).filter(|&i| matches(&history[i])).collect()
-        };
-        items.sort_by_key(|&i| !history[i].pinned);
-        if let Some((kind, text)) = &self.clip_follow
-            && let Some(k) = items.iter().position(|&i| history[i].kind == *kind && history[i].text == *text)
-        {
-            self.clip_sel = k;
-        }
-        self.clip_sel = self.clip_sel.min(items.len().saturating_sub(1));
-
-        let any_pinned = items.first().is_some_and(|&i| history[i].pinned);
+        let mut items: Vec<ClipId> = Vec::new();
         let mut rows = Vec::new();
         let mut map = Vec::new();
+        let mut matched = 0usize;
+        let mut prev_pinned = None;
         let header = |t: &str| ListItem { text: t.into(), meta: "".into(), star: -1, header: true };
-        for (k, &i) in items.iter().enumerate() {
-            let e = &history[i];
-            if any_pinned && k == 0 {
-                rows.push(header("ピン留め"));
-                map.push(None);
-            } else if any_pinned && !e.pinned && history[items[k - 1]].pinned {
-                rows.push(header("履歴"));
+        // Pinned entries come first, so a header goes before the first pinned and the first unpinned one after them.
+        let matches = self.clip_filter.matcher(now);
+        let scanned = self.history.scan(|e| {
+            if !matches(&e) {
+                return true;
+            }
+            matched += 1;
+            if items.len() >= ROW_LIMIT {
+                return true;
+            }
+            let section = match prev_pinned {
+                None if e.pinned => Some("ピン留め"),
+                Some(true) if !e.pinned => Some("履歴"),
+                _ => None,
+            };
+            if let Some(h) = section {
+                rows.push(header(h));
                 map.push(None);
             }
+            prev_pinned = Some(e.pinned);
             let text = match e.kind {
                 ClipKind::Files => format!("[ファイル] {}", one_line(&e.text, 300)),
                 _ => one_line(&e.text, 300),
             };
             rows.push(ListItem { text: text.into(), meta: model::ago_from(e.time, now).into(), star: e.pinned as i32, header: false });
-            map.push(Some(k));
+            map.push(Some(items.len()));
+            items.push(e.id);
+            true
+        });
+        drop(matches);
+        self.db(scanned);
+        if let Some(id) = self.clip_follow
+            && let Some(k) = items.iter().position(|&i| i == id)
+        {
+            self.clip_sel = k;
         }
+        self.clip_sel = self.clip_sel.min(items.len().saturating_sub(1));
         self.clip_rows = map;
 
         let f = &self.clip_filter;
-        let cands = token_candidates(history);
-        let tokens: Vec<String> = cands.iter().map(|(t, _)| t.clone()).collect();
-        let shown = if self.clip_sugg_off || self.clip_edit.is_some() { Vec::new() } else { search::suggestions(&f.query, &tokens) };
-        let sugg_labels: Vec<String> = shown.iter().map(|&i| format!("{}    {}", cands[i].0, cands[i].1)).collect();
-        let sugg: Vec<String> = shown.iter().map(|&i| tokens[i].clone()).collect();
+        // Suggestions only appear inside an open `[`, so the app counts are not queried otherwise.
+        let (sugg, sugg_labels) = if self.clip_sugg_off || self.clip_edit.is_some() || !f.query.contains('[') {
+            (Vec::new(), Vec::new())
+        } else {
+            let cands = token_candidates(self.history.top_apps(SUGGEST_APPS).unwrap_or_default());
+            let tokens: Vec<String> = cands.iter().map(|(t, _)| t.clone()).collect();
+            let shown = search::suggestions(&f.query, &tokens);
+            let labels: Vec<String> = shown.iter().map(|&i| format!("{}    {}", cands[i].0, cands[i].1)).collect();
+            (shown.iter().map(|&i| tokens[i].clone()).collect::<Vec<String>>(), labels)
+        };
         let sugg_sel = self.clip_sugg_sel.min(sugg.len().saturating_sub(1));
         self.clip_sugg = sugg;
         self.clip_sugg_sel = sugg_sel;
-        self.clip_items = items;
 
-        let count = format!("{} / {} 件", self.clip_items.len(), self.data.history.len());
+        let total = self.history.len();
+        let total = self.db(total).unwrap_or(0);
+        let count = if matched > items.len() {
+            format!("{matched} / {total} 件（先頭 {} 件を表示）", items.len())
+        } else {
+            format!("{matched} / {total} 件")
+        };
+        self.clip_items = items;
         let choose = self.choose_label();
         let c = self.win().global::<Clip>();
         c.set_rows(model_of(rows));
         c.set_count(count.into());
-        c.set_has_history(!self.data.history.is_empty());
+        c.set_has_history(total > 0);
         c.set_choose_label(choose.into());
         c.set_suggestions(strings(sugg_labels));
         c.set_sugg_selected(sugg_sel as i32);
@@ -381,17 +391,17 @@ impl State {
 
     /// The highlighted row and the detail pane; enough when only the cursor moved.
     fn clip_refresh_selection(&mut self) {
-        let history = &self.data.history;
         let current = self.clip_current();
         // An edit belongs to the entry it started on; drop it if the selection moved away.
-        let edit_dropped = self.clip_edit.as_ref().is_some_and(|(kind, text)| current.is_none_or(|i| history[i].kind != *kind || history[i].text != *text));
+        let edit_dropped = self.clip_edit.is_some_and(|id| current != Some(id));
         if edit_dropped {
             self.clip_edit = None;
         }
         let sel_row = self.clip_rows.iter().position(|r| *r == Some(self.clip_sel)).filter(|_| current.is_some()).map_or(-1, |r| r as i32);
+        let entry = self.clip_entry();
         let f = &self.clip_filter;
-        let can_filter_app = current.is_some_and(|i| {
-            let app = &history[i].source.app;
+        let can_filter_app = entry.as_ref().is_some_and(|e| {
+            let app = &e.source.app;
             !app.is_empty() && !f.query.to_lowercase().split_whitespace().any(|w| w.strip_prefix("app:").is_some_and(|a| app.to_lowercase().contains(a)))
         });
         let c = self.win().global::<Clip>();
@@ -403,11 +413,10 @@ impl State {
             self.refresh_shell();
         }
 
-        let Some(i) = current else {
+        let Some(e) = entry else {
             c.set_has_detail(false);
             return;
         };
-        let e = &self.data.history[i];
         let title = match e.kind {
             ClipKind::Text => "テキスト",
             ClipKind::Files => "ファイル",

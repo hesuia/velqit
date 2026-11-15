@@ -17,6 +17,7 @@ mod snippets_tab;
 mod text;
 
 use crate::clipboard::{self, ClipItem};
+use crate::history::{self, ClipId, History};
 use crate::model::{self, ClipEntry, ClipFilter, ClipKind, Data, Hotkeys, Note, Period, RemapRule, Source, VELQIT};
 use crate::platform::{self, Event, HotkeyAction, Platform, Waker};
 use crate::{Hint, MainWindow, Shell};
@@ -52,6 +53,8 @@ impl Tab {
 
 pub struct State {
     data: Data,
+    /// The clipboard history (not part of `data`, which holds it only while it is moved in from a file).
+    history: History,
     dirty: bool,
     /// False when `data.json` could not be read at startup; saving would overwrite it.
     writable: bool,
@@ -72,17 +75,18 @@ pub struct State {
 
     // clipboard tab
     clip_filter: ClipFilter,
-    /// History indices shown, in order, and the cursor into that list.
-    clip_items: Vec<usize>,
+    /// Ids of the entries shown, in order, and the cursor into that list.
+    clip_items: Vec<ClipId>,
     clip_rows: Vec<Option<usize>>,
     clip_sel: usize,
     /// Search tokens offered for completion, the highlighted one, and whether Esc dismissed them.
     clip_sugg: Vec<String>,
     clip_sugg_sel: usize,
     clip_sugg_off: bool,
-    clip_edit: Option<(ClipKind, String)>,
+    /// The entry being edited.
+    clip_edit: Option<ClipId>,
     /// Entry the cursor should stay on through the next refresh (set while new history arrives).
-    clip_follow: Option<(ClipKind, String)>,
+    clip_follow: Option<ClipId>,
     // snippets tab
     snip_sort: SnippetSort,
     snip_items: Vec<usize>,
@@ -137,6 +141,7 @@ pub fn run(loaded: model::Loaded, startup: Option<Startup>) {
 
 fn start(loaded: model::Loaded, startup: Option<Startup>) {
     let model::Loaded { data, warning, writable } = loaded;
+    let history::Opened { history, warning: history_warning } = History::open_default();
     let (clip_tx, clip_rx) = crossbeam_channel::unbounded();
     let (ev_tx, ev_rx) = crossbeam_channel::unbounded();
     // Background threads queue work, then ask the UI thread to drain it.
@@ -151,6 +156,7 @@ fn start(loaded: model::Loaded, startup: Option<Startup>) {
         draft_hotkeys: data.settings.hotkeys.clone(),
         draft_remaps: data.settings.remaps.clone(),
         data,
+        history,
         dirty: false,
         writable,
         save_failed: false,
@@ -160,7 +166,7 @@ fn start(loaded: model::Loaded, startup: Option<Startup>) {
         window: None,
         last_expire: Instant::now(),
         errors,
-        status: warning.unwrap_or_default(),
+        status: [warning, history_warning].into_iter().flatten().collect::<Vec<_>>().join(" / "),
         remap_paused: false,
         clip_paused: false,
         tab: Tab::Clipboard,
@@ -187,6 +193,10 @@ fn start(loaded: model::Loaded, startup: Option<Startup>) {
         confirm_key: 0,
         focus_token: 0,
     };
+    // History saved in data.json by earlier versions moves into the database.
+    if !state.data.history.is_empty() {
+        state.adopt_history(false);
+    }
     state.dirty |= state.data.expire_notes();
     state.auto_backup();
     STATE.with(|s| *s.borrow_mut() = Some(state));
@@ -219,13 +229,13 @@ fn pump() {
             }
             if !added && s.tab == Tab::Clipboard && s.window_visible() {
                 // New entries shift the history; keep the cursor (and any edit) on the same entry.
-                s.clip_follow = s.clip_current().map(|i| (s.data.history[i].kind, s.data.history[i].text.clone()));
+                s.clip_follow = s.clip_current();
             }
             added = true;
-            s.data.push_item(item.kind, item.text, item.source);
+            let r = s.history.push(item.kind, item.text, item.source, s.data.settings.history_limit);
+            s.db(r);
         }
         if added {
-            s.dirty = true;
             if s.tab == Tab::Clipboard && s.window_visible() {
                 s.clip_refresh();
             }
@@ -328,21 +338,56 @@ impl State {
         self.refresh_shell();
     }
 
-    fn backup_now(&mut self) {
-        match self.data.backup_to(&Data::backups_dir(), self.data.settings.backup_keep) {
-            Ok(p) => self.set_status(format!("バックアップしました: {}", p.display())),
-            Err(e) => self.set_status(format!("バックアップに失敗しました: {e}")),
+    /// Reports a failed history read or write in the status bar.
+    fn db<T>(&mut self, r: rusqlite::Result<T>) -> Option<T> {
+        match r {
+            Ok(v) => Some(v),
+            Err(e) => {
+                self.set_status(format!("履歴の読み書きに失敗しました: {e}"));
+                None
+            }
+        }
+    }
+
+    /// Puts `data.history` (read from a file) into the database, replacing or merging with what is there.
+    /// Without a database file (in-memory fallback) it is left in `data` untouched, so data.json keeps it.
+    fn adopt_history(&mut self, replace: bool) {
+        if !self.history.is_persistent() {
+            return;
+        }
+        let limit = self.data.settings.history_limit;
+        let entries = std::mem::take(&mut self.data.history);
+        let r = if replace { self.history.replace(entries.clone(), limit) } else { self.history.merge(entries.clone(), limit) };
+        if self.db(r).is_none() {
+            // Keep it in data.json rather than lose it.
+            self.data.history = entries;
+        }
+        self.dirty = true;
+    }
+
+    /// Writes a backup now and reports it in the status bar. Returns false if it failed.
+    fn backup_now(&mut self) -> bool {
+        let Some(history) = self.db(self.history.all()) else { return false };
+        match self.data.backup_to(&history, &Data::backups_dir(), self.data.settings.backup_keep) {
+            Ok(p) => {
+                self.set_status(format!("バックアップしました: {}", p.display()));
+                true
+            }
+            Err(e) => {
+                self.set_status(format!("バックアップに失敗しました: {e}"));
+                false
+            }
         }
     }
 
     /// Writes a backup when the newest one is more than a day old (and there is data worth saving).
     fn auto_backup(&mut self) {
-        if !self.data.settings.auto_backup || self.data.is_empty() {
+        if !self.data.settings.auto_backup || (self.data.is_empty() && self.history.len().is_ok_and(|n| n == 0)) {
             return;
         }
         let latest = Data::list_backups(&Data::backups_dir()).first().map(|b| b.time);
         if latest.is_none_or(|t| model::now().saturating_sub(t) > 86400) {
-            self.backup_now();
+            let _ = self.backup_now();
         }
     }
 
@@ -588,8 +633,8 @@ impl State {
         }
         self.self_set = Some((entry.kind, entry.text.clone()));
         // A reused history entry carries its own source, so its origin is kept.
-        self.data.push_item(entry.kind, entry.text, entry.source);
-        self.dirty = true;
+        let r = self.history.push(entry.kind, entry.text, entry.source, self.data.settings.history_limit);
+        self.db(r);
         true
     }
 
@@ -620,6 +665,7 @@ impl State {
     fn replace_data(&mut self, d: Data) {
         self.stop_capture();
         self.data = d;
+        self.adopt_history(true);
         self.draft_hotkeys = self.data.settings.hotkeys.clone();
         self.draft_remaps = self.data.settings.remaps.clone();
         self.note_sel = None;

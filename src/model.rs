@@ -58,6 +58,9 @@ fn one() -> u32 {
 
 #[derive(Clone, Serialize, Deserialize)]
 pub struct ClipEntry {
+    /// Row id in the history database (0 for an entry that is not stored there).
+    #[serde(skip)]
+    pub id: i64,
     pub text: String,
     /// Last time this was copied (or chosen in velqit).
     pub time: u64,
@@ -84,7 +87,7 @@ pub struct ClipEntry {
 impl ClipEntry {
     pub fn new(kind: ClipKind, text: String, source: Source) -> Self {
         let t = now();
-        Self { text, time: t, pinned: false, kind, created: t, count: 1, source, edited: None, original: None }
+        Self { id: 0, text, time: t, pinned: false, kind, created: t, count: 1, source, edited: None, original: None }
     }
 
     /// Replaces the text, remembering what was originally copied.
@@ -355,6 +358,10 @@ fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
 #[serde(default)]
 pub struct Data {
     pub settings: Settings,
+    /// Clipboard history as found in a file (old `data.json`, backups, exports). The running app
+    /// keeps the history in [`crate::history::History`]; this is moved there at startup and on
+    /// import, and is empty otherwise, so `data.json` no longer carries it.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
     pub history: Vec<ClipEntry>,
     pub snippets: Vec<Snippet>,
     pub notes: Vec<Note>,
@@ -424,34 +431,9 @@ impl Data {
         Self::dir().join("export")
     }
 
-    /// Adds clipboard text to the top of the history, moving it if it already exists.
-    #[cfg_attr(not(test), allow(dead_code))]
-    pub fn push_clip(&mut self, text: String) {
-        self.push_item(ClipKind::Text, text, Source::default());
-    }
-
-    /// Adds an entry to the top of the history, moving an identical one if it already exists.
-    ///
-    /// A known external source replaces the stored one (the latest copy wins); velqit's own
-    /// reuse of an entry keeps where it originally came from.
-    pub fn push_item(&mut self, kind: ClipKind, text: String, source: Source) {
-        let same = |e: &ClipEntry| e.kind == kind && e.text == text;
-        if let Some(pos) = self.history.iter().position(same) {
-            let mut e = self.history.remove(pos);
-            e.time = now();
-            e.count = e.count.saturating_add(1);
-            if !source.app.is_empty() && (source.app != VELQIT || e.source.is_empty()) {
-                e.source = source;
-            }
-            self.history.insert(0, e);
-        } else {
-            self.history.insert(0, ClipEntry::new(kind, text, source));
-        }
-        self.trim_history();
-    }
-
+    /// No snippets, notes or remaps (the history is checked separately).
     pub fn is_empty(&self) -> bool {
-        self.history.is_empty() && self.snippets.is_empty() && self.notes.is_empty() && self.settings.remaps.is_empty()
+        self.snippets.is_empty() && self.notes.is_empty() && self.settings.remaps.is_empty()
     }
 
     pub fn load_file(path: &Path) -> Result<Data, String> {
@@ -459,15 +441,9 @@ impl Data {
         Self::parse(&bytes).map_err(|e| format!("読み込めない形式です: {e}"))
     }
 
-    /// Adds items from `other` that are not present yet. Settings are left alone.
+    /// Adds snippets and notes from `other` that are not present yet. Settings are left alone;
+    /// the caller merges `other.history` into the history database.
     pub fn merge(&mut self, other: Data) {
-        for e in other.history {
-            if !self.history.iter().any(|x| x.kind == e.kind && x.text == e.text) {
-                self.history.push(e);
-            }
-        }
-        self.history.sort_by_key(|e| std::cmp::Reverse(e.time));
-        self.trim_history();
         for s in other.snippets {
             if !self.snippets.iter().any(|x| x.name == s.name && x.body == s.body) {
                 self.snippets.push(s);
@@ -481,8 +457,20 @@ impl Data {
         }
     }
 
-    /// Writes snippets, notes and pinned text history as Markdown.
-    pub fn to_markdown(&self) -> String {
+    /// Everything as JSON, with `history` (from the database) in place of `self.history`.
+    pub fn to_json(&self, history: &[ClipEntry]) -> serde_json::Result<Vec<u8>> {
+        #[derive(Serialize)]
+        struct Full<'a> {
+            settings: &'a Settings,
+            history: &'a [ClipEntry],
+            snippets: &'a [Snippet],
+            notes: &'a [Note],
+        }
+        serde_json::to_vec_pretty(&Full { settings: &self.settings, history, snippets: &self.snippets, notes: &self.notes })
+    }
+
+    /// Writes snippets, notes and pinned text `history` as Markdown.
+    pub fn to_markdown(&self, history: &[ClipEntry]) -> String {
         let mut out = String::from("# velqit export\n");
         out.push_str("\n## スニペット\n");
         for s in &self.snippets {
@@ -494,7 +482,7 @@ impl Data {
             out.push_str(&format!("\n### {title}\n\n{}\n", n.body.trim_end()));
         }
         out.push_str("\n## ピン留めしたクリップボード履歴\n");
-        for e in self.history.iter().filter(|e| e.pinned && e.kind == ClipKind::Text) {
+        for e in history.iter().filter(|e| e.pinned && e.kind == ClipKind::Text) {
             let mut meta = format!("{} / {}", datetime(e.created), e.source.describe());
             if let Some(t) = e.edited {
                 meta.push_str(&format!(" / 編集 {}", datetime(t)));
@@ -504,10 +492,10 @@ impl Data {
         out
     }
 
-    /// Writes a timestamped copy of the data into `dir` and prunes old generations.
-    pub fn backup_to(&self, dir: &Path, keep: usize) -> std::io::Result<PathBuf> {
+    /// Writes a timestamped copy of the data (with `history`) into `dir` and prunes old generations.
+    pub fn backup_to(&self, history: &[ClipEntry], dir: &Path, keep: usize) -> std::io::Result<PathBuf> {
         let path = dir.join(format!("data-{}.json", stamp(now())));
-        write_atomic(&path, &serde_json::to_vec_pretty(self)?)?;
+        write_atomic(&path, &self.to_json(history)?)?;
         let backups = Self::list_backups(dir);
         for old in backups.iter().skip(keep.max(1)) {
             let _ = std::fs::remove_file(&old.path);
@@ -532,18 +520,6 @@ impl Data {
             .collect();
         v.sort_by(|a, b| b.path.cmp(&a.path));
         v
-    }
-
-    pub fn trim_history(&mut self) {
-        let limit = self.settings.history_limit.max(1);
-        let mut unpinned = 0;
-        self.history.retain(|e| {
-            if e.pinned {
-                return true;
-            }
-            unpinned += 1;
-            unpinned <= limit
-        });
     }
 
     /// Removes expired notes. Returns true if anything was removed.
@@ -628,46 +604,6 @@ pub fn ago_from(t: u64, now: u64) -> String {
 mod tests {
     use super::*;
 
-    fn data_with_limit(limit: usize) -> Data {
-        let mut d = Data::default();
-        d.settings.history_limit = limit;
-        d
-    }
-
-    #[test]
-    fn duplicate_moves_to_top() {
-        let mut d = data_with_limit(10);
-        d.push_clip("a".into());
-        d.push_clip("b".into());
-        d.push_clip("a".into());
-        let texts: Vec<_> = d.history.iter().map(|e| e.text.as_str()).collect();
-        assert_eq!(texts, ["a", "b"]);
-    }
-
-    #[test]
-    fn same_text_different_kind_is_distinct() {
-        let mut d = data_with_limit(10);
-        d.push_clip("x".into());
-        d.push_item(ClipKind::Files, "x".into(), Source::default());
-        assert_eq!(d.history.len(), 2);
-    }
-
-    #[test]
-    fn repeat_copy_counts_and_tracks_source() {
-        let mut d = data_with_limit(10);
-        d.push_item(ClipKind::Text, "a".into(), Source::new("notepad.exe", "メモ帳"));
-        d.history[0].created = 100;
-        d.push_item(ClipKind::Text, "a".into(), Source::new(VELQIT, "履歴から"));
-        assert_eq!(d.history[0].count, 2);
-        assert_eq!(d.history[0].created, 100, "first copy time is kept");
-        assert_eq!(d.history[0].source.app, "notepad.exe", "velqit reuse keeps the origin");
-        d.push_item(ClipKind::Text, "a".into(), Source::new("chrome.exe", "page"));
-        assert_eq!(d.history[0].source.app, "chrome.exe", "a new external copy wins");
-        d.push_item(ClipKind::Text, "a".into(), Source::default());
-        assert_eq!(d.history[0].source.app, "chrome.exe", "unknown source keeps the old one");
-        assert_eq!(d.history[0].count, 4);
-    }
-
     #[test]
     fn edit_keeps_original_and_reverts() {
         let mut e = ClipEntry::new(ClipKind::Text, "abc".into(), Source::default());
@@ -729,18 +665,6 @@ mod tests {
     }
 
     #[test]
-    fn limit_keeps_pinned() {
-        let mut d = data_with_limit(2);
-        d.push_clip("old".into());
-        d.history[0].pinned = true;
-        for t in ["1", "2", "3"] {
-            d.push_clip(t.into());
-        }
-        let texts: Vec<_> = d.history.iter().map(|e| e.text.as_str()).collect();
-        assert_eq!(texts, ["3", "2", "old"]);
-    }
-
-    #[test]
     fn notes_expire_unless_pinned() {
         let mut d = Data::default();
         d.settings.note_expire_days = 1;
@@ -758,15 +682,11 @@ mod tests {
         let mut a = Data::default();
         let snip = |n: &str, b: &str| Snippet::new(n.into(), b.into(), Source::default());
         a.snippets.push(snip("s", "b"));
-        a.push_clip("x".into());
         let mut b = Data::default();
         b.snippets.push(snip("s", "b"));
         b.snippets.push(snip("t", "c"));
-        b.push_clip("x".into());
-        b.push_clip("y".into());
         a.merge(b);
         assert_eq!(a.snippets.len(), 2);
-        assert_eq!(a.history.len(), 2);
     }
 
     #[test]
@@ -788,7 +708,7 @@ mod tests {
         for n in ["data-20260101-000000.json", "data-20260102-000000.json", "data-20260103-000000.json"] {
             std::fs::write(dir.join(n), "{}").unwrap();
         }
-        Data::default().backup_to(&dir, 2).unwrap();
+        Data::default().backup_to(&[], &dir, 2).unwrap();
         let names: Vec<_> = Data::list_backups(&dir).iter().map(|b| b.path.file_name().unwrap().to_string_lossy().into_owned()).collect();
         assert_eq!(names.len(), 2);
         assert!(!names.contains(&"data-20260101-000000.json".to_string()));

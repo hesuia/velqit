@@ -21,7 +21,7 @@ pub fn setup(w: &MainWindow) {
     });
     c.on_backup_now(|| {
         with_state(|s| {
-            s.backup_now();
+            let _ = s.backup_now();
             s.data_refresh();
         });
     });
@@ -32,7 +32,12 @@ pub fn setup(w: &MainWindow) {
             let Some(b) = backups.iter().find(|b| b.path.file_name().is_some_and(|n| n == file.as_str())) else { return };
             match Data::load_file(&b.path) {
                 Ok(d) => {
-                    s.backup_now();
+                    // Never replace everything without a copy to go back to.
+                    if !s.backup_now() {
+                        let msg = format!("{}（バックアップできないため中止しました）", s.status);
+                        s.set_status(msg);
+                        return;
+                    }
                     s.replace_data(d);
                     s.set_status("バックアップから復元しました");
                 }
@@ -42,24 +47,29 @@ pub fn setup(w: &MainWindow) {
     });
     c.on_export_json(|| {
         with_state(|s| {
-            let r = serde_json::to_vec_pretty(&s.data).map_err(|e| e.to_string());
+            let r = s.history.all().map_err(|e| e.to_string()).and_then(|h| s.data.to_json(&h).map_err(|e| e.to_string()));
             s.write_export(r);
         });
     });
     c.on_export_markdown(|| {
         with_state(|s| {
-            let md = s.data.to_markdown().into_bytes();
-            s.write_export(Ok(md));
+            let r = s.history.all().map(|h| s.data.to_markdown(&h).into_bytes()).map_err(|e| e.to_string());
+            s.write_export(r);
         });
     });
     c.on_import_merge(|| {
         with_state(|s| {
             let path = s.win().global::<DataTab>().get_import_path().to_string();
             match Data::load_file(Path::new(&path)) {
-                Ok(d) => {
+                Ok(mut d) => {
+                    let history = std::mem::take(&mut d.history);
+                    let r = s.history.merge(history, s.data.settings.history_limit);
+                    let ok = s.db(r).is_some();
                     s.data.merge(d);
                     s.dirty = true;
-                    s.set_status("読み込みました");
+                    if ok {
+                        s.set_status("読み込みました");
+                    }
                 }
                 Err(e) => s.set_status(e),
             }
@@ -70,7 +80,12 @@ pub fn setup(w: &MainWindow) {
             let path = s.win().global::<DataTab>().get_import_path().to_string();
             match Data::load_file(Path::new(&path)) {
                 Ok(d) => {
-                    s.backup_now();
+                    // Never replace everything without a copy to go back to.
+                    if !s.backup_now() {
+                        let msg = format!("{}（バックアップできないため中止しました）", s.status);
+                        s.set_status(msg);
+                        return;
+                    }
                     s.replace_data(d);
                     s.set_status("置き換えました");
                 }
