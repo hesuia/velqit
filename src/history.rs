@@ -31,6 +31,51 @@ CREATE INDEX IF NOT EXISTS clips_hash ON clips(hash);
 CREATE INDEX IF NOT EXISTS clips_order ON clips(pinned, seq);
 ";
 
+/// Full-text index over the text and the source window title. Trigrams match any substring of
+/// three or more characters, case-insensitively, which suits Japanese text without word breaks.
+/// It holds no copy of the text (`content='clips'`); triggers keep it in step with `clips`.
+const FTS_SCHEMA: &str = "
+CREATE VIRTUAL TABLE clips_fts USING fts5(text, title, content='clips', content_rowid='id', tokenize='trigram');
+CREATE TRIGGER clips_fts_ai AFTER INSERT ON clips BEGIN
+    INSERT INTO clips_fts(rowid, text, title) VALUES (new.id, new.text, new.title);
+END;
+CREATE TRIGGER clips_fts_ad AFTER DELETE ON clips BEGIN
+    INSERT INTO clips_fts(clips_fts, rowid, text, title) VALUES ('delete', old.id, old.text, old.title);
+END;
+CREATE TRIGGER clips_fts_au AFTER UPDATE OF text, title ON clips BEGIN
+    INSERT INTO clips_fts(clips_fts, rowid, text, title) VALUES ('delete', old.id, old.text, old.title);
+    INSERT INTO clips_fts(rowid, text, title) VALUES (new.id, new.text, new.title);
+END;
+INSERT INTO clips_fts(clips_fts) VALUES ('rebuild');
+";
+
+/// Shortest free text the trigram index can look up.
+pub const FTS_MIN_CHARS: usize = 3;
+
+/// Conditions for [`History::search`] that SQL can check. The caller's matcher still decides each row.
+#[derive(Default, Debug, PartialEq)]
+pub struct Query {
+    pub kind: Option<ClipKind>,
+    /// Lower-case part of the source executable name.
+    pub app: Option<String>,
+    /// Earliest last-copy time.
+    pub since: u64,
+    pub pinned: bool,
+    pub edited: bool,
+    /// Lower-case free text found through the index (empty, or at least [`FTS_MIN_CHARS`] characters).
+    pub text: String,
+    /// The conditions above decide a match exactly, so entries can be counted in SQL and only
+    /// the listed ones read. False when the matcher checks more (a detected content type, or
+    /// free text too short for the index): then every candidate is read.
+    pub exact: bool,
+}
+
+/// A search result: the first entries (pinned first, then newest first) and how many match in all.
+pub struct Found {
+    pub entries: Vec<ClipEntry>,
+    pub matched: usize,
+}
+
 /// Columns read into a [`ClipEntry`], in the order [`entry`] expects.
 const COLS: &str = "id, kind, text, time, created, count, pinned, app, title, edited, original";
 /// Like [`COLS`] but without `original`, which list scans never need.
@@ -149,6 +194,11 @@ impl History {
 
     fn init(conn: Connection, persistent: bool) -> rusqlite::Result<Self> {
         conn.execute_batch(SCHEMA)?;
+        let has_fts: bool = conn.query_row("SELECT count(*) > 0 FROM sqlite_master WHERE name = 'clips_fts'", [], |r| r.get(0))?;
+        if !has_fts {
+            // Created once, then filled from the entries already there.
+            conn.execute_batch(&format!("BEGIN; {FTS_SCHEMA} COMMIT;"))?;
+        }
         Ok(Self { conn, persistent })
     }
 
@@ -252,26 +302,75 @@ impl History {
         Ok(())
     }
 
-    /// Keeps the newest `limit` (at least 1) unpinned entries; pinned ones always stay.
+    /// Keeps the newest `limit` unpinned entries (0 = no limit); pinned ones always stay.
     pub fn trim(&self, limit: usize) -> rusqlite::Result<()> {
-        self.conn.execute(
-            "DELETE FROM clips WHERE pinned = 0 AND id NOT IN (SELECT id FROM clips WHERE pinned = 0 ORDER BY seq DESC LIMIT ?1)",
-            [limit.max(1) as i64],
-        )?;
+        if limit == 0 {
+            return Ok(());
+        }
+        self.conn
+            .execute("DELETE FROM clips WHERE pinned = 0 AND id NOT IN (SELECT id FROM clips WHERE pinned = 0 ORDER BY seq DESC LIMIT ?1)", [limit as i64])?;
         Ok(())
     }
 
-    /// Calls `f` on every entry, pinned first, then newest first, until it returns false.
-    /// `original` is not read (always `None`).
-    pub fn scan(&self, mut f: impl FnMut(ClipEntry) -> bool) -> rusqlite::Result<()> {
-        let mut st = self.conn.prepare(&format!("SELECT {LIST_COLS} FROM clips ORDER BY pinned DESC, seq DESC"))?;
-        let mut rows = st.query([])?;
+    /// Entries meeting `q` and `keep`, pinned first, then newest first: at most `limit` of them,
+    /// plus the number of all matches. Listed entries have no `original` (always `None`).
+    pub fn search(&self, q: &Query, keep: impl Fn(&ClipEntry) -> bool, limit: usize) -> rusqlite::Result<Found> {
+        use rusqlite::types::Value;
+        let mut cond = vec!["1".to_string()];
+        let mut args: Vec<Value> = Vec::new();
+        let mut arg = |c: &str, v: Value| {
+            args.push(v);
+            cond.push(c.replace('?', &format!("?{}", args.len())));
+        };
+        if let Some(k) = q.kind {
+            arg("kind = ?", Value::Integer(kind_code(k)));
+        }
+        if let Some(a) = &q.app {
+            arg("instr(lower(app), ?) > 0", Value::Text(a.clone()));
+        }
+        if q.since > 0 {
+            arg("time >= ?", Value::Integer(q.since as i64));
+        }
+        if !q.text.is_empty() {
+            // One quoted phrase: trigram phrases match the text as a substring.
+            arg("id IN (SELECT rowid FROM clips_fts WHERE clips_fts MATCH ?)", Value::Text(format!("\"{}\"", q.text.replace('"', "\"\""))));
+        }
+        if q.pinned {
+            cond.push("pinned = 1".into());
+        }
+        if q.edited {
+            cond.push("edited IS NOT NULL".into());
+        }
+        let cond = cond.join(" AND ");
+        let params = rusqlite::params_from_iter(args.iter());
+        let list = format!("SELECT {LIST_COLS} FROM clips WHERE {cond} ORDER BY pinned DESC, seq DESC");
+        let mut entries = Vec::new();
+        if q.exact {
+            let matched = self.conn.query_row(&format!("SELECT count(*) FROM clips WHERE {cond}"), params.clone(), |r| r.get::<_, i64>(0))? as usize;
+            let mut st = self.conn.prepare(&format!("{list} LIMIT ?{}", args.len() + 1))?;
+            let limit = Value::Integer(limit.min(i64::MAX as usize) as i64);
+            let mut rows = st.query(rusqlite::params_from_iter(args.iter().chain([&limit])))?;
+            while let Some(r) = rows.next()? {
+                let e = entry(r)?;
+                if keep(&e) {
+                    entries.push(e);
+                }
+            }
+            return Ok(Found { entries, matched });
+        }
+        let mut matched = 0;
+        let mut st = self.conn.prepare(&list)?;
+        let mut rows = st.query(params)?;
         while let Some(r) = rows.next()? {
-            if !f(entry(r)?) {
-                break;
+            let e = entry(r)?;
+            if keep(&e) {
+                matched += 1;
+                if entries.len() < limit {
+                    entries.push(e);
+                }
             }
         }
-        Ok(())
+        Ok(Found { entries, matched })
     }
 
     /// Every entry, newest first (pinned or not), for export and backups.
@@ -329,13 +428,73 @@ mod tests {
     use super::*;
 
     fn texts(h: &History) -> Vec<String> {
-        let mut v = Vec::new();
-        h.scan(|e| {
-            v.push(e.text);
-            true
-        })
-        .unwrap();
-        v
+        h.search(&Query { exact: true, ..Default::default() }, |_| true, usize::MAX).unwrap().entries.into_iter().map(|e| e.text).collect()
+    }
+
+    fn found(h: &History, q: Query) -> (Vec<String>, usize) {
+        let f = h.search(&q, |_| true, 2).unwrap();
+        (f.entries.into_iter().map(|e| e.text).collect(), f.matched)
+    }
+
+    #[test]
+    fn search_uses_index_and_filters() {
+        let h = History::in_memory();
+        h.push(ClipKind::Text, "東京都千代田区".into(), Source::new("chrome.exe", "地図"), 0).unwrap();
+        h.push(ClipKind::Text, "Hello World".into(), Source::new("notepad.exe", "メモ帳"), 0).unwrap();
+        let id = h.push(ClipKind::Text, "hello again".into(), Source::new("chrome.exe", ""), 0).unwrap();
+        h.push(ClipKind::Files, "C:\\hello.txt".into(), Source::default(), 0).unwrap();
+        let q = |text: &str| Query { text: text.into(), exact: true, ..Default::default() };
+        assert_eq!(found(&h, q("千代田")).0, ["東京都千代田区"]);
+        assert_eq!(
+            found(&h, q("hello")),
+            (vec!["C:\\hello.txt".to_string(), "hello again".to_string()], 3),
+            "case-insensitive, listed up to the limit, all counted"
+        );
+        assert_eq!(found(&h, q("メモ帳")).0, ["Hello World"], "the window title is indexed too");
+        assert_eq!(found(&h, Query { kind: Some(ClipKind::Text), app: Some("chrome".into()), ..q("hello") }).0, ["hello again"]);
+        h.set_pinned(id, true).unwrap();
+        assert_eq!(found(&h, Query { pinned: true, ..q("") }).0, ["hello again"]);
+        // Edits and deletes reach the index through the triggers.
+        let mut e = h.get(id).unwrap().unwrap();
+        e.edit("bye".into());
+        h.update(&e).unwrap();
+        assert_eq!(found(&h, q("hello")).1, 2);
+        assert_eq!(found(&h, Query { edited: true, ..q("bye") }).0, ["bye"]);
+        h.delete(id).unwrap();
+        assert_eq!(found(&h, q("bye")).1, 0);
+        // A matcher that is not exact sees every candidate.
+        let f = h.search(&Query::default(), |e| e.text.contains("o"), 1).unwrap();
+        assert_eq!((f.entries.len(), f.matched), (1, 2));
+    }
+
+    #[test]
+    fn search_matches_the_filter() {
+        let h = History::in_memory();
+        for t in ["say \"hi\" twice", "ab", "x ab y", "https://example.com", "two words here"] {
+            push(&h, t);
+        }
+        let now = model::now();
+        let run = |q: &str| {
+            let f = model::ClipFilter { query: q.into() };
+            let mut v: Vec<String> = h.search(&f.sql(now), f.matcher(now), 100).unwrap().entries.into_iter().map(|e| e.text).collect();
+            v.sort();
+            v
+        };
+        assert_eq!(run("\"hi\""), ["say \"hi\" twice"], "quotes are searched literally");
+        assert_eq!(run("WORDS HERE"), ["two words here"], "several words form one phrase");
+        assert_eq!(run("ab"), ["ab", "x ab y"], "text too short for the index is still found");
+        assert_eq!(run("[type:url]"), ["https://example.com"]);
+        assert_eq!(run("[type:url] exa"), ["https://example.com"]);
+        assert_eq!(run("[type:url] nothing"), Vec::<String>::new());
+    }
+
+    #[test]
+    fn existing_entries_are_indexed_when_the_index_is_added() {
+        let h = History::in_memory();
+        push(&h, "before index");
+        h.conn.execute_batch("DROP TABLE clips_fts; DROP TRIGGER clips_fts_ai; DROP TRIGGER clips_fts_ad; DROP TRIGGER clips_fts_au;").unwrap();
+        let h = History::init(h.conn, false).unwrap();
+        assert_eq!(found(&h, Query { text: "index".into(), exact: true, ..Default::default() }).0, ["before index"]);
     }
 
     fn push(h: &History, t: &str) -> ClipId {
@@ -386,6 +545,8 @@ mod tests {
             h.push(ClipKind::Text, t.into(), Source::default(), 2).unwrap();
         }
         assert_eq!(texts(&h), ["old", "3", "2"]);
+        h.trim(0).unwrap();
+        assert_eq!(texts(&h).len(), 3, "0 means no limit");
         h.trim(1).unwrap();
         assert_eq!(texts(&h), ["old", "3"]);
         h.clear_unpinned().unwrap();

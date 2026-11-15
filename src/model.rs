@@ -256,6 +256,26 @@ impl ClipFilter {
         }
     }
 
+    /// The part of the query SQL can check, to narrow what [`matcher`](Self::matcher) has to look at.
+    pub fn sql(&self, now: u64) -> crate::history::Query {
+        let p = crate::search::Parsed::new(&self.query);
+        let chars = p.text.chars().count();
+        let indexed = chars == 0 || chars >= crate::history::FTS_MIN_CHARS;
+        crate::history::Query {
+            kind: match p.ty {
+                Some(TypeSel::Kind(k)) => Some(k),
+                Some(TypeSel::Content(_)) => Some(ClipKind::Text),
+                None => None,
+            },
+            app: p.app,
+            since: p.period.since(now),
+            pinned: p.pinned,
+            edited: p.edited,
+            exact: indexed && !matches!(p.ty, Some(TypeSel::Content(_))),
+            text: if indexed { p.text } else { String::new() },
+        }
+    }
+
     #[cfg(test)]
     pub fn matches(&self, e: &ClipEntry, now: u64) -> bool {
         self.matcher(now)(e)
@@ -286,6 +306,7 @@ impl Default for Hotkeys {
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
+    /// Unpinned history entries kept (0 = no limit).
     pub history_limit: usize,
     /// Paste into the previously focused window after choosing an item.
     pub paste_after_select: bool,
@@ -313,7 +334,7 @@ pub const RENDERERS: [&str; 2] = ["software", "femtovg"];
 impl Default for Settings {
     fn default() -> Self {
         Self {
-            history_limit: 300,
+            history_limit: 0,
             paste_after_select: true,
             note_expire_days: 0,
             hotkeys: Hotkeys::default(),
@@ -628,7 +649,7 @@ mod tests {
         b.time = t - 10 * 86400;
         b.pinned = true;
         let f = |f: ClipFilter| [&a, &b].iter().map(|e| f.matches(e, t)).collect::<Vec<_>>();
-        let q = |q: &str| ClipFilter { query: q.into(), ..Default::default() };
+        let q = |q: &str| ClipFilter { query: q.into() };
         assert_eq!(f(ClipFilter::default()), [true, true]);
         assert_eq!(f(q("docs")), [true, false]);
         assert_eq!(f(q("type:file")), [false, true]);

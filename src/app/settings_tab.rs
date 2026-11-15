@@ -37,7 +37,11 @@ pub fn setup(w: &MainWindow) {
             st.paste_after_select = c.get_paste_after_select();
             st.record_files = c.get_record_files();
             st.hide_on_blur = c.get_hide_on_blur();
-            st.history_limit = c.get_history_limit().max(10) as usize;
+            // 0 = no limit; otherwise keep at least a few.
+            st.history_limit = match c.get_history_limit().max(0) as usize {
+                0 => 0,
+                n => n.max(10),
+            };
             st.note_expire_days = c.get_note_expire_days().max(0) as u32;
             let r = s.history.trim(s.data.settings.history_limit);
             s.db(r);

@@ -1,6 +1,6 @@
 use super::text::{model_of, one_line, strings, truncate};
 use super::{State, Tab, with_state};
-use crate::history::ClipId;
+use crate::history::{self, ClipId};
 use crate::model::{self, ClipEntry, ClipKind, Snippet};
 use crate::search;
 use crate::{Clip, KV, ListItem, MainWindow};
@@ -310,22 +310,19 @@ impl State {
     /// Search, filters, the history list and the detail pane.
     pub fn clip_refresh(&mut self) {
         let now = model::now();
+        let found = {
+            let matches = self.clip_filter.matcher(now);
+            self.history.search(&self.clip_filter.sql(now), matches, ROW_LIMIT)
+        };
+        let found = self.db(found).unwrap_or(history::Found { entries: Vec::new(), matched: 0 });
+        let matched = found.matched;
         let mut items: Vec<ClipId> = Vec::new();
         let mut rows = Vec::new();
         let mut map = Vec::new();
-        let mut matched = 0usize;
         let mut prev_pinned = None;
         let header = |t: &str| ListItem { text: t.into(), meta: "".into(), star: -1, header: true };
         // Pinned entries come first, so a header goes before the first pinned and the first unpinned one after them.
-        let matches = self.clip_filter.matcher(now);
-        let scanned = self.history.scan(|e| {
-            if !matches(&e) {
-                return true;
-            }
-            matched += 1;
-            if items.len() >= ROW_LIMIT {
-                return true;
-            }
+        for e in found.entries {
             let section = match prev_pinned {
                 None if e.pinned => Some("ピン留め"),
                 Some(true) if !e.pinned => Some("履歴"),
@@ -343,10 +340,7 @@ impl State {
             rows.push(ListItem { text: text.into(), meta: model::ago_from(e.time, now).into(), star: e.pinned as i32, header: false });
             map.push(Some(items.len()));
             items.push(e.id);
-            true
-        });
-        drop(matches);
-        self.db(scanned);
+        }
         if let Some(id) = self.clip_follow
             && let Some(k) = items.iter().position(|&i| i == id)
         {
