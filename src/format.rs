@@ -100,16 +100,7 @@ impl Transform {
             Self::TitleCase => title_case(s),
             Self::ToFull => to_full(s, true),
             Self::ToHalf => to_half(s, true),
-            Self::SwapWidth => s
-                .chars()
-                .map(|c| {
-                    if is_ascii_printable(c) || c == ' ' {
-                        ascii_to_full(c)
-                    } else {
-                        full_to_ascii(c).unwrap_or(c)
-                    }
-                })
-                .collect(),
+            Self::SwapWidth => s.chars().map(|c| if is_ascii_printable(c) || c == ' ' { ascii_to_full(c) } else { full_to_ascii(c).unwrap_or(c) }).collect(),
             Self::AlnumToHalf => to_half(s, false),
             Self::KanaToFull => to_full_kana(s),
             Self::HiraToKata => s.chars().map(hira_to_kata).collect(),

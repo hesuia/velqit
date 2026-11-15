@@ -135,11 +135,8 @@ pub fn toggle_token(query: &str, token: &str) -> String {
     let Some(new) = Tok::parse(token) else { return query.to_string() };
     let items = scan(query);
     let on = items.iter().any(|it| it.tok.as_ref() == Some(&new));
-    let mut parts: Vec<String> = items
-        .into_iter()
-        .filter(|it| it.tok.as_ref().is_none_or(|t| std::mem::discriminant(t) != std::mem::discriminant(&new)))
-        .map(|it| it.raw)
-        .collect();
+    let mut parts: Vec<String> =
+        items.into_iter().filter(|it| it.tok.as_ref().is_none_or(|t| std::mem::discriminant(t) != std::mem::discriminant(&new))).map(|it| it.raw).collect();
     if !on {
         parts.push(format!("[{token}]"));
     }

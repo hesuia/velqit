@@ -17,6 +17,7 @@ const fn x(name: &'static str, vk: u16) -> KeyDef {
     KeyDef { name, vk, ext: true }
 }
 
+#[rustfmt::skip]
 pub const KEYS: &[KeyDef] = &[
     k("Esc", 0x1B), k("Tab", 0x09), k("CapsLock", 0x14), k("Space", 0x20),
     k("Enter", 0x0D), k("Backspace", 0x08),
@@ -59,10 +60,7 @@ pub fn parse_key(name: &str) -> Option<u16> {
 }
 
 pub fn key_name(vk: u16) -> String {
-    KEYS.iter()
-        .find(|k| k.vk == vk)
-        .map(|k| k.name.to_string())
-        .unwrap_or_else(|| format!("0x{vk:02X}"))
+    KEYS.iter().find(|k| k.vk == vk).map(|k| k.name.to_string()).unwrap_or_else(|| format!("0x{vk:02X}"))
 }
 
 pub fn is_extended(vk: u16) -> bool {

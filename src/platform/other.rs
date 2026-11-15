@@ -1,4 +1,4 @@
-//! Fallback for platforms without a native backend yet (Linux support is planned).
+//! Fallback for platforms without a native backend yet (Linux has its own backend in `linux/`).
 
 use super::{Event, Waker};
 use crate::model::{Settings, Source};
@@ -40,7 +40,12 @@ pub fn clipboard_source() -> Source {
     Source::default()
 }
 
-pub fn reapply_raw_input_fix() {}
+pub const AUTOSTART_SUPPORTED: bool = false;
+
+/// Nothing reports clipboard changes here yet, so the watcher polls.
+pub const CLIPBOARD_IDLE_POLL: std::time::Duration = std::time::Duration::from_millis(400);
+
+pub fn window_created() {}
 
 pub fn begin_window_drag(_hit: i32) {}
 
@@ -61,4 +66,8 @@ pub fn foreground_is_own() -> Option<bool> {
     None
 }
 
-pub fn raise_main_window() {}
+pub fn initial_window_origin(_w: i32, _h: i32) -> Option<(i32, i32)> {
+    None
+}
+
+pub fn raise_main_window(_center: bool) {}

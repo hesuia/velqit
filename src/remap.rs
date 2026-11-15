@@ -7,8 +7,10 @@
 //! - `Henkan+H` → `Left`: a non-modifier "prefix" key works as a layer while held. Tapping
 //!   it alone still sends the key itself (or its own plain rule) on release.
 //! - `Ctrl+H` → `Backspace`: modifiers in the trigger are released while the output is held.
-//! - Output may carry modifiers (`Ctrl+Left`). Modifiers held but not part of the trigger
-//!   pass through, so `Shift+Henkan+H` gives `Shift+Left`.
+//! - Output may carry modifiers (`Ctrl+Left`). For plain-key and prefix rules, modifiers held
+//!   but not part of the trigger pass through, so `Shift+Henkan+H` gives `Shift+Left`. A rule
+//!   with modifiers in its trigger needs exactly those modifiers: `Win+S` doesn't match
+//!   `Win+Shift+S`, which goes to the OS untouched.
 
 #![cfg_attr(not(windows), allow(dead_code))]
 
@@ -21,12 +23,7 @@ const SHIFT: u8 = 4;
 const WIN: u8 = 8;
 
 /// Left/right virtual-key codes for each modifier bit.
-const MOD_VKS: [(u8, [u16; 2]); 4] = [
-    (CTRL, [0xA2, 0xA3]),
-    (ALT, [0xA4, 0xA5]),
-    (SHIFT, [0xA0, 0xA1]),
-    (WIN, [0x5B, 0x5C]),
-];
+const MOD_VKS: [(u8, [u16; 2]); 4] = [(CTRL, [0xA2, 0xA3]), (ALT, [0xA4, 0xA5]), (SHIFT, [0xA0, 0xA1]), (WIN, [0x5B, 0x5C])];
 
 /// An unassigned key code, tapped before releasing Alt/Win so that the release doesn't
 /// open the menu bar or the Start menu.
@@ -152,6 +149,31 @@ impl Engine {
         self.paused = paused;
     }
 
+    /// Whether any valid rule is installed.
+    #[cfg_attr(windows, allow(dead_code))]
+    pub fn has_rules(&self) -> bool {
+        !self.rules.is_empty()
+    }
+
+    /// Releases every output currently held and forgets held prefixes. Used when key events
+    /// stop reaching the engine (shutdown, capture, keyboard grab released), so that no
+    /// injected key stays down.
+    pub fn release_all(&mut self) -> Vec<Action> {
+        let mut actions = Vec::new();
+        for i in 0..self.active.len() {
+            if let Some(a) = self.active[i].take() {
+                actions.extend(self.release(a));
+            }
+        }
+        self.prefix_held.fill(false);
+        for a in &actions {
+            if let Action::Out(vk, down) = *a {
+                self.observe(vk, down);
+            }
+        }
+        actions
+    }
+
     pub fn paused(&self) -> bool {
         self.paused
     }
@@ -225,10 +247,7 @@ impl Engine {
     }
 
     fn held_mods(&self) -> u8 {
-        MOD_VKS
-            .iter()
-            .filter(|(_, vks)| vks.iter().any(|&vk| self.down[vk as usize]))
-            .fold(0, |acc, (bit, _)| acc | bit)
+        MOD_VKS.iter().filter(|(_, vks)| vks.iter().any(|&vk| self.down[vk as usize])).fold(0, |acc, (bit, _)| acc | bit)
     }
 
     /// The most specific rule for `vk` whose conditions are met.
@@ -237,6 +256,9 @@ impl Engine {
         self.rules
             .iter()
             .filter(|r| r.key == vk && r.mods & !held == 0)
+            // A rule with modifiers in its trigger needs exactly those modifiers, so that
+            // `Win+S` doesn't hijack `Win+Shift+S`. Plain rules let extra modifiers through.
+            .filter(|r| r.mods == 0 || held & !r.mods == 0)
             .filter(|r| match r.prefix {
                 Some(p) => with_prefix && self.prefix_held[p as usize],
                 None => true,
@@ -289,6 +311,33 @@ impl Engine {
     }
 }
 
+/// Records a key combination for the remap editor. Keys are swallowed while recording.
+#[derive(Default)]
+pub(super) struct Capture {
+    pub keys: Vec<u16>,
+    held: Vec<u16>,
+    pub done: bool,
+}
+
+impl Capture {
+    pub fn feed(&mut self, vk: u16, down: bool) {
+        if self.done {
+            return;
+        }
+        if down {
+            if !self.held.contains(&vk) {
+                self.held.push(vk);
+                self.keys.retain(|&k| k != vk);
+                self.keys.push(vk);
+            }
+        } else {
+            self.held.retain(|&k| k != vk);
+            // Ignore releases of keys that were already down when recording started.
+            self.done = self.held.is_empty() && !self.keys.is_empty();
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::Action::{Out, Temp};
@@ -304,8 +353,7 @@ mod tests {
 
     fn engine(rules: &[(&str, &str)]) -> Engine {
         let mut e = Engine::new();
-        let rules: Vec<RemapRule> =
-            rules.iter().map(|(f, t)| RemapRule { enabled: true, from: f.to_string(), to: t.to_string() }).collect();
+        let rules: Vec<RemapRule> = rules.iter().map(|(f, t)| RemapRule { enabled: true, from: f.to_string(), to: t.to_string() }).collect();
         assert!(e.set_rules(&rules).is_empty());
         e
     }
@@ -315,6 +363,19 @@ mod tests {
         let mut e = engine(&[("CapsLock", "LCtrl")]);
         assert_eq!(e.handle(0x14, true), Some(vec![Out(LCTRL, true)]));
         assert_eq!(e.handle(0x14, false), Some(vec![Out(LCTRL, false)]));
+        assert_eq!(e.handle(H, true), None);
+    }
+
+    #[test]
+    fn release_all_lets_go_of_held_outputs() {
+        let mut e = engine(&[("CapsLock", "LCtrl"), ("Henkan+H", "Left")]);
+        e.handle(0x14, true);
+        e.handle(HENKAN, true);
+        assert_eq!(e.release_all(), vec![Out(LCTRL, false)]);
+        assert_eq!(e.release_all(), vec![]);
+        // The orphaned key-ups pass through; the prefix no longer counts as held.
+        assert_eq!(e.handle(0x14, false), None);
+        assert_eq!(e.handle(HENKAN, false), None);
         assert_eq!(e.handle(H, true), None);
     }
 
@@ -386,6 +447,20 @@ mod tests {
     }
 
     #[test]
+    fn modifier_rule_needs_exact_modifiers() {
+        let mut e = engine(&[("Ctrl+H", "Backspace"), ("Win+S", "Win+PrintScreen")]);
+        e.handle(LCTRL, true);
+        assert!(e.handle(H, true).is_some(), "exact Ctrl+H matches");
+        e.handle(H, false);
+        e.handle(LSHIFT, true);
+        assert_eq!(e.handle(H, true), None, "Ctrl+Shift+H is not Ctrl+H");
+        e.handle(H, false);
+        e.handle(LCTRL, false);
+        e.handle(0x5B, true);
+        assert_eq!(e.handle(0x53, true), None, "Win+Shift+S is not Win+S");
+    }
+
+    #[test]
     fn trigger_modifiers_are_released_and_restored() {
         let mut e = engine(&[("Ctrl+H", "Backspace")]);
         e.handle(LCTRL, true);
@@ -407,10 +482,7 @@ mod tests {
     fn alt_release_is_masked() {
         let mut e = engine(&[("Alt+H", "Left")]);
         e.handle(0xA4, true);
-        assert_eq!(
-            e.handle(H, true),
-            Some(vec![Temp(MASK_KEY, true), Temp(MASK_KEY, false), Temp(0xA4, false), Out(LEFT, true)])
-        );
+        assert_eq!(e.handle(H, true), Some(vec![Temp(MASK_KEY, true), Temp(MASK_KEY, false), Temp(0xA4, false), Out(LEFT, true)]));
     }
 
     #[test]

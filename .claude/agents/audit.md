@@ -24,7 +24,7 @@ Clippy must be at 0 warnings on both targets. Run all three even if one fails.
 
 Read `git diff HEAD` (plus untracked files from `git ls-files --others --exclude-standard`) and check against the repo rules in `CLAUDE.md`:
 - remap behavior lives in `src/remap.rs` with tests, not in the platform backend;
-- `platform/windows.rs` and `platform/other.rs` APIs stay identical;
+- `platform/windows/`, `platform/linux/` and `platform/other.rs` APIs stay identical;
 - no `with_state` call inside another `with_state`; background threads don't touch the UI;
 - `unregister_raw_input` still in place; no `ENGINE` lock held across `SendInput`;
 - only `renderer-software` enabled; no emoji in UI; UI strings Japanese, comments English.

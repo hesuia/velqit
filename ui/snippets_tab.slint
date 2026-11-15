@@ -1,12 +1,12 @@
 import { LineEdit, ComboBox, TextEdit, Palette } from "std-widgets.slint";
-import { Btn, Shell, ListItem, NavScope, Dim, Title, ConfirmButton, EmptyState, ItemList } from "common.slint";
+import { Btn, Shell, ListItem, NavScope, Dim, ConfirmButton, EmptyState, ItemList } from "common.slint";
 
 export global Snip {
     in property <[ListItem]> rows;
     in-out property <int> selected: -1;
     in-out property <string> search;
     in property <string> choose-label: "貼り付け";
-    in property <[string]> sort-options: ["名前順", "更新順", "よく使う順", "最近使った順"];
+    in property <[string]> sort-options;
     in-out property <int> sort-index;
     in property <string> empty-body;
     in property <bool> has-snippets;
@@ -59,7 +59,7 @@ export component SnippetsTab inherits HorizontalLayout {
             Btn { text: "＋ 新規"; clicked => { Snip.add(); } }
             ComboBox {
                 model: Snip.sort-options;
-                current-index: Snip.sort-index;
+                current-index <=> Snip.sort-index;
                 selected => { Snip.sort-changed(self.current-index); }
             }
         }

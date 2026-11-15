@@ -1,10 +1,11 @@
-import { LineEdit, CheckBox, ComboBox, TextEdit, Palette } from "std-widgets.slint";
+import { LineEdit, ComboBox, TextEdit, Palette } from "std-widgets.slint";
 import { Btn, Shell, ListItem, KV, NavScope, Dim, Title, ConfirmButton, DangerButton, Chip, EmptyState, ItemList } from "common.slint";
 
 export global Clip {
     in property <[ListItem]> rows;
     in-out property <int> selected: -1;
     in property <string> count;
+    in property <bool> has-history;
     in-out property <string> search;
     // Rust moves the text cursor here (byte offset) when `cursor-token` changes.
     in property <int> cursor-pos;
@@ -142,7 +143,13 @@ component ListPane inherits NavScope {
     nav(d) => { Clip.nav(d); }
     enter => { Clip.enter(); }
     tab => { return Clip.sugg-accept(); }
-    pre-enter => { return Clip.sugg-accept(); }
+    // The search box swallows Enter, so choosing happens here, before it sees the key.
+    pre-enter => {
+        if Clip.sugg-accept() { return true; }
+        if Clip.editing { return false; }
+        Clip.enter();
+        return true;
+    }
     VerticalLayout {
     spacing: 6px;
     search := LineEdit {
@@ -172,8 +179,8 @@ component ListPane inherits NavScope {
     }
     Rectangle { height: 1px; background: Palette.border; }
     if Clip.rows.length == 0: EmptyState {
-        title: Clip.count == "0 / 0 件" ? "履歴はまだありません" : "条件に合う履歴はありません";
-        body: Clip.count == "0 / 0 件" ? "何かをコピーするとここに並びます。" : "検索語や絞り込みを変えてみてください。";
+        title: !Clip.has-history ? "履歴はまだありません" : "条件に合う履歴はありません";
+        body: !Clip.has-history ? "何かをコピーするとここに並びます。" : "検索語や絞り込みを変えてみてください。";
         vertical-stretch: 1;
     }
     if Clip.rows.length > 0: ItemList {

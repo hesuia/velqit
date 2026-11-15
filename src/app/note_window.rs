@@ -4,12 +4,14 @@
 use super::markdown;
 use super::text::{model_of, note_title};
 use super::{State, with_state};
-use crate::{NoteWindow, clipboard, model};
+use crate::{NoteWindow, model};
 use slint::ComponentHandle;
 
 pub struct NoteWin {
     pub id: u64,
     pub win: NoteWindow,
+    /// The body the preview blocks were built from, so unchanged notes are not re-parsed.
+    previewed: String,
 }
 
 impl State {
@@ -18,6 +20,7 @@ impl State {
         if let Some(w) = self.note_wins.iter().find(|w| w.id == id) {
             let _ = w.win.show();
             w.win.window().set_minimized(false);
+            crate::platform::window_created();
             return;
         }
         let win = NoteWindow::new().expect("create note window");
@@ -38,11 +41,7 @@ impl State {
             });
         });
         win.on_copy_body(move || {
-            with_state(|s| {
-                if let Some(n) = s.data.notes.iter().find(|n| n.id == id) {
-                    let _ = clipboard::set_text(&n.body);
-                }
-            });
+            with_state(|s| s.copy_note(id));
         });
         win.on_delete_note(move || {
             // The window is destroyed by this, so let the callback return first.
@@ -59,14 +58,14 @@ impl State {
         if let Some(n) = self.data.notes.iter().find(|n| n.id == id) {
             win.set_note_title(n.title.as_str().into());
             win.set_body(n.body.as_str().into());
-            win.set_blocks(model_of(markdown::blocks(&n.body)));
         }
-        self.note_wins.push(NoteWin { id, win });
+        // sync_note_windows builds the preview.
+        self.note_wins.push(NoteWin { id, win, previewed: String::new() });
         self.sync_note_windows();
         let w = &self.note_wins.last().expect("just pushed").win;
         let _ = w.show();
         w.invoke_focus_body();
-        crate::platform::reapply_raw_input_fix();
+        crate::platform::window_created();
         // With hide-on-blur the launcher gets out of the way once its job (opening the note) is done.
         if self.data.settings.hide_on_blur {
             self.hide();
@@ -77,12 +76,13 @@ impl State {
         let Some(w) = self.note_wins.iter().find(|w| w.id == id) else { return };
         let (title, body) = (w.win.get_note_title().to_string(), w.win.get_body().to_string());
         let Some(n) = self.data.notes.iter_mut().find(|n| n.id == id) else { return };
-        if n.title != title || n.body != body {
-            n.title = title;
-            n.body = body;
-            n.updated = model::now();
-            self.dirty = true;
+        if n.title == title && n.body == body {
+            return;
         }
+        n.title = title;
+        n.body = body;
+        n.updated = model::now();
+        self.dirty = true;
         self.after_note_change();
     }
 
@@ -106,7 +106,7 @@ impl State {
             }
             keep
         });
-        for w in &self.note_wins {
+        for w in &mut self.note_wins {
             let Some(n) = notes.iter().find(|n| n.id == w.id) else { continue };
             w.win.set_window_title(format!("{} - velqit", note_title(n)).into());
             w.win.set_pinned(n.pinned);
@@ -116,7 +116,10 @@ impl State {
             if w.win.get_body() != n.body.as_str() {
                 w.win.set_body(n.body.as_str().into());
             }
-            w.win.set_blocks(model_of(markdown::blocks(&n.body)));
+            if w.previewed != n.body {
+                w.win.set_blocks(model_of(markdown::blocks(&n.body)));
+                w.previewed.clone_from(&n.body);
+            }
         }
     }
 }

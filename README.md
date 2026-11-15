@@ -12,9 +12,11 @@
 | キーリマップ | キーや組み合わせを別のキー／組み合わせに置換・無効化。例: `CapsLock → LCtrl`、`Henkan+H → Left`（Henkan を押している間だけ H が ←）、`Ctrl+H → Backspace`、`Muhenkan+J → Ctrl+Left`。「入力」ボタンで押したキーをそのまま登録できる |
 | 常駐 | ウィンドウを閉じるとタスクトレイへ。トレイ右クリックで終了 |
 
+リマップの修飾キーの扱い: 元キーに修飾キー（Ctrl／Alt／Shift／Win）を含むルールは、その修飾キーだけが押されているときに効きます。たとえば `Win+S → Win+PrintScreen` は Win+Shift+S には効かず、Windows の標準動作（スニップ）がそのまま使えます。`Ctrl+Shift+H` も変換したい場合は、別のルール `Ctrl+Shift+H → Shift+Backspace` を追加してください。`Henkan+H` や `H` のように元キーに修飾キーを含まないルールは、余分な修飾キーを通すので、`Shift+Henkan+H` は `Shift+Left` になります。
+
 既定のホットキー: `Ctrl+Alt+V` 履歴 / `Ctrl+Alt+S` スニペット / `Ctrl+Alt+N` 新規メモ（設定タブで変更可）。
 
-データは `%APPDATA%\velqit\data\data.json` に保存されます。`--hidden` を付けて起動するとトレイ常駐のみで開始します（スタートアップ登録向け）。
+データは `%APPDATA%\velqit\data\data.json` に保存されます。起動時はウィンドウを開かず、トレイ常駐のみで開始します。ホットキーかトレイのクリックでウィンドウを表示します。
 
 ## ビルド
 

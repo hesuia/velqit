@@ -1,8 +1,7 @@
 use super::text::{model_of, note_title, strings};
 use super::{State, with_state};
-use crate::model::{self, Period};
+use crate::model::{self, Period, Source};
 use crate::{ListItem, MainWindow, Notes};
-use crate::clipboard;
 use slint::ComponentHandle;
 
 pub fn setup(w: &MainWindow) {
@@ -35,12 +34,12 @@ pub fn setup(w: &MainWindow) {
     });
     c.on_period_changed(|i| {
         with_state(|s| {
-            s.note_period = Period::ALL[(i.max(0) as usize).min(3)];
+            s.note_period = Period::ALL.get(i as usize).copied().unwrap_or(Period::All);
             s.notes_refresh(false);
         });
     });
     c.on_add(|| {
-        with_state(State::new_note);
+        with_state(|s| s.new_note(String::new(), Source::default()));
     });
     c.on_title_edited(|| {
         with_state(|s| s.note_edited());
@@ -68,8 +67,8 @@ pub fn setup(w: &MainWindow) {
     });
     c.on_copy_body(|| {
         with_state(|s| {
-            if let Some(n) = s.note_sel.and_then(|id| s.data.notes.iter().find(|n| n.id == id)) {
-                let _ = clipboard::set_text(&n.body);
+            if let Some(id) = s.note_sel {
+                s.copy_note(id);
             }
         });
     });
@@ -109,6 +108,8 @@ impl State {
             n.body = body;
             n.updated = model::now();
             self.dirty = true;
+        } else {
+            return;
         }
         self.notes_refresh(false);
         self.sync_note_windows();

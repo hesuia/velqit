@@ -89,7 +89,10 @@ fn list_item(t: &str) -> Option<(String, &str)> {
         }
     }
     let digits = t.chars().take_while(char::is_ascii_digit).count();
-    if digits > 0 && digits <= 9 && let Some(rest) = t[digits..].strip_prefix(". ") {
+    if digits > 0
+        && digits <= 9
+        && let Some(rest) = t[digits..].strip_prefix(". ")
+    {
         return Some((format!("{}.", &t[..digits]), rest));
     }
     None

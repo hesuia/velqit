@@ -12,20 +12,36 @@ pub fn strings(v: impl IntoIterator<Item = impl Into<SharedString>>) -> ModelRc<
 }
 
 /// Whitespace collapsed into single spaces, cut to `max` characters; for one-line list rows.
+/// Stops reading once `max` is reached, so long entries cost no more than short ones.
 pub fn one_line(text: &str, max: usize) -> String {
-    let s: String = text.split_whitespace().collect::<Vec<_>>().join(" ");
-    match s.char_indices().nth(max) {
-        Some((i, _)) => format!("{}…", &s[..i]),
-        None => s,
+    let mut out = String::new();
+    let mut n = 0;
+    for word in text.split_whitespace() {
+        if n > 0 {
+            if n == max {
+                out.push('…');
+                return out;
+            }
+            out.push(' ');
+            n += 1;
+        }
+        for c in word.chars() {
+            if n == max {
+                out.push('…');
+                return out;
+            }
+            out.push(c);
+            n += 1;
+        }
     }
+    out
 }
 
-pub fn preview(text: &str, max: usize) -> String {
-    let one_line: String = text.split_whitespace().collect::<Vec<_>>().join(" ");
-    let s = if max > 200 { text } else { one_line.as_str() };
-    match s.char_indices().nth(max) {
-        Some((i, _)) => format!("{}…", &s[..i]),
-        None => s.to_string(),
+/// The text cut to `max` characters (line breaks kept); for detail panes.
+pub fn truncate(text: &str, max: usize) -> String {
+    match text.char_indices().nth(max) {
+        Some((i, _)) => format!("{}…", &text[..i]),
+        None => text.to_string(),
     }
 }
 
@@ -44,10 +60,31 @@ pub fn snippet_meta(s: &Snippet) -> String {
 pub fn note_title(n: &Note) -> String {
     let t = n.title.trim();
     if !t.is_empty() {
-        return preview(t, 40);
+        return one_line(t, 40);
     }
     match n.body.lines().find(|l| !l.trim().is_empty()) {
-        Some(l) => preview(l, 40),
+        Some(l) => one_line(l, 40),
         None => "（無題）".into(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn one_line_collapses_and_cuts() {
+        assert_eq!(one_line("  a \n\t b  ", 10), "a b");
+        assert_eq!(one_line("abc def", 3), "abc…");
+        assert_eq!(one_line("abc def", 4), "abc …");
+        assert_eq!(one_line("abc def", 7), "abc def");
+        assert_eq!(one_line("あいう", 2), "あい…");
+        assert_eq!(one_line("", 5), "");
+    }
+
+    #[test]
+    fn truncate_keeps_lines() {
+        assert_eq!(truncate("a\nb", 5), "a\nb");
+        assert_eq!(truncate("a\nbc", 3), "a\nb…");
     }
 }

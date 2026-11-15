@@ -3,12 +3,24 @@
 #[cfg(windows)]
 mod windows;
 #[cfg(windows)]
-pub use self::windows::*;
+use self::windows as backend;
 
-#[cfg(not(windows))]
+#[cfg(target_os = "linux")]
+mod linux;
+#[cfg(target_os = "linux")]
+use self::linux as backend;
+
+#[cfg(not(any(windows, target_os = "linux")))]
 mod other;
-#[cfg(not(windows))]
-pub use self::other::*;
+#[cfg(not(any(windows, target_os = "linux")))]
+use self::other as backend;
+
+// The contract every backend must fulfil. Listing it explicitly (instead of a glob) means a missing
+// or renamed item fails to compile on that target, and backend internals do not leak out.
+pub use backend::{
+    AUTOSTART_SUPPORTED, CLIPBOARD_IDLE_POLL, Platform, autostart_enabled, begin_window_drag, clipboard_is_sensitive, clipboard_source, ensure_single_instance,
+    foreground_is_own, initial_window_origin, raise_main_window, set_autostart, window_created,
+};
 
 /// Called from background threads after they queue something for the UI thread.
 /// The UI layer decides what it does (Slint: `invoke_from_event_loop`).
@@ -32,5 +44,7 @@ pub enum Event {
     TrayToggleClip,
     TrayQuit,
     /// The foreground window changed; `own` is true when it belongs to this process.
-    ForegroundChanged { own: bool },
+    ForegroundChanged {
+        own: bool,
+    },
 }

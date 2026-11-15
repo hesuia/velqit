@@ -1,4 +1,4 @@
-use super::text::{model_of};
+use super::text::model_of;
 use super::{State, with_state};
 use crate::model::RemapRule;
 use crate::{Example, MainWindow, Remap, RemapRow, keys, remap};
@@ -135,12 +135,7 @@ impl State {
         let rows: Vec<RemapRow> = self.draft_remaps.iter().enumerate().map(|(i, r)| row_of(i, r, self.capturing)).collect();
         let examples: Vec<Example> = EXAMPLES
             .iter()
-            .map(|&(from, to, what)| Example {
-                from: from.into(),
-                to: to.into(),
-                what: what.into(),
-                exists: self.draft_remaps.iter().any(|r| r.from == from),
-            })
+            .map(|&(from, to, what)| Example { from: from.into(), to: to.into(), what: what.into(), exists: self.draft_remaps.iter().any(|r| r.from == from) })
             .collect();
         let changed = self.draft_remaps != self.data.settings.remaps;
         let c = self.win().global::<Remap>();

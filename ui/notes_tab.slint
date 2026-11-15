@@ -1,12 +1,12 @@
 import { LineEdit, ComboBox, TextEdit, Palette } from "std-widgets.slint";
-import { Btn, Shell, ListItem, NavScope, Dim, Title, ConfirmButton, Chip, EmptyState, ItemList } from "common.slint";
+import { Btn, Shell, ListItem, NavScope, Dim, ConfirmButton, Chip, EmptyState, ItemList } from "common.slint";
 
 export global Notes {
     in property <[ListItem]> rows;
     in-out property <int> selected: -1;
     in-out property <string> search;
-    in property <[string]> period-options: ["全期間", "今日", "7日以内", "30日以内"];
-    in property <int> period-index;
+    in property <[string]> period-options;
+    in-out property <int> period-index;
     in property <string> expire-note;
     in property <string> empty-body;
     in property <bool> has-notes;
@@ -62,7 +62,7 @@ export component NotesTab inherits HorizontalLayout {
             Btn { text: "＋ 新規"; clicked => { Notes.add(); } }
             ComboBox {
                 model: Notes.period-options;
-                current-index: Notes.period-index;
+                current-index <=> Notes.period-index;
                 selected => { Notes.period-changed(self.current-index); }
             }
         }

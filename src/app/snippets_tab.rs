@@ -1,4 +1,4 @@
-use super::text::{model_of, snippet_meta};
+use super::text::{model_of, snippet_meta, strings};
 use super::{State, with_state};
 use crate::model::{self, Snippet, Source};
 use crate::{ListItem, MainWindow, Snip};
@@ -15,6 +15,15 @@ pub enum SnippetSort {
 impl SnippetSort {
     const ALL: [SnippetSort; 4] = [SnippetSort::Name, SnippetSort::Updated, SnippetSort::MostUsed, SnippetSort::RecentlyUsed];
 
+    fn label(self) -> &'static str {
+        match self {
+            SnippetSort::Name => "名前順",
+            SnippetSort::Updated => "更新順",
+            SnippetSort::MostUsed => "よく使う順",
+            SnippetSort::RecentlyUsed => "最近使った順",
+        }
+    }
+
     /// The value the list is sorted by, shown at the right of each row.
     fn row_detail(self, s: &Snippet) -> String {
         match self {
@@ -29,6 +38,7 @@ impl SnippetSort {
 
 pub fn setup(w: &MainWindow) {
     let c = w.global::<Snip>();
+    c.set_sort_options(strings(SnippetSort::ALL.iter().map(|s| s.label().to_string()).collect::<Vec<_>>()));
     c.on_nav(|d| {
         with_state(|s| {
             let Some(row) = s.snip_sel.and_then(|sel| s.snip_items.iter().position(|&i| i == sel)) else { return };
@@ -39,7 +49,7 @@ pub fn setup(w: &MainWindow) {
     });
     c.on_enter(|| {
         with_state(|s| {
-            if let Some(i) = s.snip_sel {
+            if let Some(i) = s.snip_shown_sel() {
                 s.choose_snippet(i);
             }
         });
@@ -62,7 +72,7 @@ pub fn setup(w: &MainWindow) {
     });
     c.on_sort_changed(|i| {
         with_state(|s| {
-            s.snip_sort = SnippetSort::ALL[(i.max(0) as usize).min(3)];
+            s.snip_sort = SnippetSort::ALL.get(i as usize).copied().unwrap_or(SnippetSort::Name);
             s.snip_refresh(false);
         });
     });
@@ -79,7 +89,7 @@ pub fn setup(w: &MainWindow) {
     });
     c.on_choose(|| {
         with_state(|s| {
-            if let Some(i) = s.snip_sel {
+            if let Some(i) = s.snip_shown_sel() {
                 s.choose_snippet(i);
             }
         });
@@ -103,6 +113,11 @@ pub fn setup(w: &MainWindow) {
 }
 
 impl State {
+    /// The selected snippet, if the search has not hidden it (Enter must not paste what is not shown).
+    fn snip_shown_sel(&self) -> Option<usize> {
+        self.snip_sel.filter(|i| self.snip_items.contains(i))
+    }
+
     fn snip_select(&mut self, sel: Option<usize>) {
         self.snip_sel = sel;
         self.confirm_key += 1;
@@ -154,7 +169,10 @@ impl State {
         c.set_sort_index(sort_index);
         c.set_choose_label(choose.into());
         c.set_has_snippets(!sn.is_empty());
-        c.set_empty_body(format!("よく使う定型文を登録しておくと、{key} で開いて選び、Enter で貼り付けられます。\nクリップボード履歴の「スニペットにする」からも作れます。").into());
+        c.set_empty_body(
+            format!("よく使う定型文を登録しておくと、{key} で開いて選び、Enter で貼り付けられます。\nクリップボード履歴の「スニペットにする」からも作れます。")
+                .into(),
+        );
         c.set_select_key(self.confirm_key);
         match self.snip_sel.filter(|&i| i < sn.len()) {
             Some(i) => {

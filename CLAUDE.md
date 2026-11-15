@@ -1,47 +1,59 @@
 # CLAUDE.md
 
-This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
-
-velqit: clipboard history, snippets, notes and key remapping in one tray app (Rust + Slint, software renderer). Windows is the primary target; Linux only has the GUI and data features so far.
+velqit: clipboard history, snippets, notes and key remapping in one tray app (Rust + Slint, software renderer). Windows is the primary target; Linux has the GUI, data features and key remapping (`platform/linux/remap.rs`: evdev grab + uinput, needs `input` group access); hotkeys, tray, paste and autostart are still stubs in `platform/linux/mod.rs`.
 
 ## Commands
 
-**After cloning, run `scripts/apply-slint-patch.sh` once.** It downloads `i-slint-core` into `vendor/` (untracked) and applies `patches/i-slint-core-1.18.1.patch` (IME composition drawing); `Cargo.toml` points `[patch.crates-io]` at it. Re-run it when bumping slint, and update the version/patch in the script.
+**After cloning, run `scripts/apply-slint-patch.sh` once.** It downloads `i-slint-core` into `vendor/` (untracked) and applies `patches/i-slint-core-1.18.1.patch` (IME composition drawing; TAB drawn as ~4 spaces instead of the missing-glyph box); `Cargo.toml` points `[patch.crates-io]` at it. Re-run it when bumping slint, and update the version/patch in the script.
 
 Development happens in WSL; the Windows build is cross-compiled and run on the Windows host.
 
+- Format: `cargo fmt` (style: `rustfmt.toml`). Run it after editing Rust and before `audit`.
 - Check both targets (keep clippy at 0 warnings on both): `cargo clippy` and `cargo clippy --target x86_64-pc-windows-gnu`
 - Unit tests (run natively): `cargo test`
 - Windows exe: `cargo build --release --target x86_64-pc-windows-gnu` (~2 min with LTO; `target/x86_64-pc-windows-gnu/release/velqit.exe`). Use `--profile fast` (no LTO, ~5 s incremental; `target/x86_64-pc-windows-gnu/fast/velqit.exe`) for exes the user only tests, and `--release` for real use / handover and for measuring memory or speed.
-- Run it on Windows by copying the exe under `/mnt/c/Users/Public/velqit-test/` — see `/windows-test`.
+- Run it on Windows by copying the exe under `/mnt/c/Users/Public/velqit-test/`; see `/windows-test`.
 
 ## Architecture
 
+**Platform layer** (`src/platform/`)
+- `mod.rs` defines `Event`, `HotkeyAction` and `Waker`, and re-exports an explicit list of items from the active backend (`windows/`, `linux/` or `other.rs`). Both backends must provide exactly those items, including the `AUTOSTART_SUPPORTED` / `CLIPBOARD_IDLE_POLL` constants; app code never uses `cfg!(windows)`.
+- `windows/` owns one thread (`mod.rs`) with the low-level keyboard hook (`hook.rs`), `RegisterHotKey` (`hotkey.rs`) and the tray window (`tray.rs`). `window.rs` (drag, raise, foreground tracking, raw-input fix), `clipboard_owner.rs` and `autostart.rs` hold the rest.
+- `linux/` is the Linux backend (remap via evdev/uinput implemented, the rest stubs; keep all Linux-specific code here). `other.rs` is the all-stub fallback for any other OS.
 - `src/remap.rs` is the OS-independent remap engine (pure state machine, unit-tested). Platform code only feeds it key events and sends back the returned `Action`s. Add remap behavior and tests here, not in the backend.
-- `src/platform/windows.rs` owns one thread with the low-level keyboard hook, `RegisterHotKey` and the tray window. `platform/other.rs` is the stub for non-Windows; keep both APIs identical.
 - `src/keys.rs` key names use Windows virtual-key codes; other backends must translate.
-- `ui/*.slint` is the UI: `main.slint` (window, tab bar, hint/status bar), `common.slint` (shared pieces: `Section`, `ItemList`, `ConfirmButton`, `ApplyBar`, `Chip`, ...), one `*_tab.slint` per tab, `note_window.slint`. Each tab keeps its state and callbacks in a `global` (`Clip`, `Snip`, `Notes`, `Remap`, `DataTab`, `SettingsTab`, `Shell`). Keep the layout consistent: list on the left, chosen item on the right with its main action first (filled) and delete last; settings in titled `Section`s with a one-line description.
-- `src/app/` is the Rust side: `mod.rs` has `State` (all UI state, in a thread-local reached via `with_state`), the event pump and window lifecycle; one `*_tab.rs` per tab with `setup` (registers callbacks once) and `*_refresh` (pushes data into the globals); `markdown.rs` turns note text into preview blocks; `text.rs` has formatting helpers.
+
+**Rust app** (`src/app/`)
+- `mod.rs` has `State` (all UI state, in a thread-local reached via `with_state`), the event pump and window lifecycle.
+- One `*_tab.rs` per tab with `setup` (registers callbacks once) and `*_refresh` (pushes data into the globals).
+- `markdown.rs` turns note text into preview blocks; `text.rs` has formatting helpers.
 - Background threads (platform, clipboard watcher) never touch the UI; they queue work and call a `Waker`, which does `invoke_from_event_loop(pump)`.
-- No window exists until the first hotkey / tray action (keeps a hidden tray app small). Debug aids: `--hidden`, `--tab N`, `--open-note`.
+- No window exists until the first hotkey / tray action (keeps a hidden tray app small). Startup never opens a window. Debug aids (these do open one at startup): `--tab N`, `--open-note`.
+
+**UI** (`ui/*.slint`)
+- `main.slint` (window, tab bar, hint/status bar), `common.slint` (shared pieces: `Section`, `ItemList`, `ConfirmButton`, `ApplyBar`, `Chip`, ...), one `*_tab.slint` per tab, `note_window.slint`.
+- Each tab keeps its state and callbacks in a `global` (`Clip`, `Snip`, `Notes`, `Remap`, `DataTab`, `SettingsTab`, `Shell`).
+- Keep the layout consistent: list on the left, chosen item on the right with its main action first (filled) and delete last; settings in titled `Section`s with a one-line description.
+
+**Data**
 - Settings, history, snippets and notes all live in one `data.json` (`%APPDATA%\velqit\data\`), written atomically from `model.rs`.
 
 ## Gotchas
 
-- winit registers raw keyboard input at startup, which silently stops our `WH_KEYBOARD_LL` hook from being called. `Platform::start` removes that registration (`unregister_raw_input`); it must run after the event loop exists. Do not remove it.
-- Injected keys carry `dwExtraInfo` tags (`TAG_OUT` / `TAG_TEMP`) so the hook ignores them. `TAG_OUT` events are reported back to the engine as held keys; `TAG_TEMP` (modifier tweaks, paste) are not. Never hold the `ENGINE` lock while calling `SendInput`.
-- Only the software renderer is enabled (`renderer-software`), on purpose: ~10 MB resident vs ~90 MB with OpenGL. Enabling another renderer makes it the default and loses that.
+- winit registers raw keyboard input at startup, which silently stops our `WH_KEYBOARD_LL` hook from being called. `Platform::start` removes that registration (`unregister_raw_input` in `windows/window.rs`) and `platform::window_created()` repeats it after a window is created or shown. It must run after the event loop exists. Do not remove it.
+- Injected keys carry `dwExtraInfo` tags (`TAG_OUT` / `TAG_TEMP`, in `windows/hook.rs`) so the hook ignores them. `TAG_OUT` events are reported back to the engine as held keys; `TAG_TEMP` (modifier tweaks, paste) are not. Never hold the `ENGINE` lock while calling `SendInput`.
+- The renderer is chosen at startup, not later: `select_renderer` in `main.rs` calls `BackendSelector` from `Settings.renderer` (`software` default, `femtovg`; `--renderer NAME` overrides for one run). Slint cannot switch after the first window, so the Settings combo only takes effect on restart. Always select explicitly: with several renderers compiled in, the default would no longer be software, and OpenGL costs ~90 MB resident vs ~10 MB.
 - Slint struct/global fields are kebab-case in `.slint` and snake_case in Rust. Never call into `with_state` while already inside it (a Slint setter that fires a callback synchronously would re-enter); `with_state` returns `None` instead of panicking in that case.
-- Don't use emoji in the UI; use plain text or `★ ☆ ×`. The font is `Yu Gothic UI` (Windows).
 - Text fields that the user types in are bound two-way to a global (`text <=> Snip.body`) and only (re)loaded from Rust when the selection changes, otherwise the cursor jumps.
+- Don't use emoji in the UI; use plain text or `★ ☆ ×`. The font is `Yu Gothic UI` (Windows).
 
 ## Delegation (keep the main context small)
 
 The main session runs on Sonnet with Opus as advisor (`.claude/settings.json`). The subagents in `.claude/agents/` run on Haiku; delegating to them is standing instruction, no need to ask:
 
 - Codebase searches go to subagents, not the main session: `search` for "where / how does X work" exploration, `grep` for every definition and call site of a symbol. Only Read a file directly when you are about to edit it and already know where.
-- Tests and checks go to `audit`: after editing Rust code (or anything that can affect tests/clippy) and before committing, run `audit` (`cargo test`, `cargo clippy` on both targets, diff review). Skip it when the change cannot affect them, e.g. only `.slint` / docs / scripts changed and the Windows build already compiled. It runs in the working tree (no worktree) and only reports, so don't edit files while it runs. Don't run `cargo test` / `cargo clippy` in the main session.
-- Exceptions: `cargo build` for `/windows-test`, and quick one-off commands whose output you need in full.
+- Tests and checks go to `audit`: after editing Rust code (or anything that can affect tests/clippy), run `cargo fmt` yourself, then `audit` (`cargo test`, `cargo clippy` on both targets, diff review) before committing. Skip `audit` when the change cannot affect them, e.g. only `.slint` / docs / scripts changed and the Windows build already compiled. It runs in the working tree (no worktree) and only reports, so don't edit files while it runs. Don't run `cargo test` / `cargo clippy` in the main session.
+- Exceptions: `cargo fmt`, `cargo build` for `/windows-test`, and quick one-off commands whose output you need in full.
 
 ## Conventions
 
