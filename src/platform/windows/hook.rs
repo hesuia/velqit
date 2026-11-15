@@ -3,7 +3,7 @@
 use super::EVENTS;
 use crate::keys;
 use crate::remap::{Action, Capture, Engine};
-use std::sync::Mutex;
+use std::sync::{Mutex, MutexGuard};
 use windows::Win32::Foundation::*;
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
@@ -15,6 +15,19 @@ pub(super) const TAG_TEMP: usize = 0x5645_4C52;
 
 pub(super) static ENGINE: Mutex<Option<Engine>> = Mutex::new(None);
 pub(super) static CAPTURE: Mutex<Option<Capture>> = Mutex::new(None);
+
+/// Locks, ignoring poisoning: a panic must never escape the hook (it would abort the process),
+/// and the guarded state stays usable.
+pub(super) fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Releases every remapped output still held (the engine will not see their key-ups).
+pub(super) fn release_all() {
+    // Taken out of the lock first: SendInput re-enters the hook, which locks ENGINE.
+    let actions = lock(&ENGINE).as_mut().map(Engine::release_all).unwrap_or_default();
+    send(&actions);
+}
 
 pub(super) fn send(actions: &[Action]) {
     if actions.is_empty() {
@@ -52,20 +65,20 @@ pub(super) unsafe extern "system" fn keyboard_hook(code: i32, wparam: WPARAM, lp
             let actions = match info.dwExtraInfo {
                 TAG_TEMP => None,
                 TAG_OUT => {
-                    if let Some(e) = ENGINE.lock().unwrap().as_mut() {
+                    if let Some(e) = lock(&ENGINE).as_mut() {
                         e.observe(vk, down);
                     }
                     None
                 }
                 _ => {
-                    if let Some(cap) = CAPTURE.lock().unwrap().as_mut() {
+                    if let Some(cap) = lock(&CAPTURE).as_mut() {
                         cap.feed(vk, down);
                         if let Some((_, wake)) = EVENTS.get() {
                             wake();
                         }
                         return LRESULT(1);
                     }
-                    ENGINE.lock().unwrap().as_mut().and_then(|e| e.handle(vk, down))
+                    lock(&ENGINE).as_mut().and_then(|e| e.handle(vk, down))
                 }
             };
             if let Some(actions) = actions {

@@ -3,22 +3,23 @@
 use super::HotkeyAction;
 use crate::keys;
 use std::sync::Mutex;
+use std::sync::mpsc::Sender;
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
 
-/// Hotkeys waiting to be (re)registered by the platform thread, and the resulting errors.
-pub(super) static PENDING_HOTKEYS: Mutex<Vec<(HotkeyAction, String)>> = Mutex::new(Vec::new());
-pub(super) static HOTKEY_ERRORS: Mutex<Vec<String>> = Mutex::new(Vec::new());
+/// The hotkeys that should be registered. Every apply request re-registers the latest set, so a
+/// request handled late (after its caller stopped waiting) cannot leave an older or empty set.
+pub(super) static WANTED_HOTKEYS: Mutex<Vec<(HotkeyAction, String)>> = Mutex::new(Vec::new());
+/// Where the waiting caller wants the errors of the next registration.
+pub(super) static HOTKEY_REPLY: Mutex<Option<Sender<Vec<String>>>> = Mutex::new(None);
 
 pub(super) unsafe fn register_hotkeys(registered: &mut Vec<i32>) {
     unsafe {
         for id in registered.drain(..) {
             let _ = UnregisterHotKey(None, id);
         }
-        // Lock errors before draining `pending`: `apply` waits for `pending` to be empty and then
-        // reads errors, which must block until we're done.
-        let mut errors = HOTKEY_ERRORS.lock().unwrap();
-        let pending = std::mem::take(&mut *PENDING_HOTKEYS.lock().unwrap());
-        for (action, text) in pending {
+        let mut errors = Vec::new();
+        let wanted = super::hook::lock(&WANTED_HOTKEYS).clone();
+        for (action, text) in wanted {
             if text.trim().is_empty() {
                 continue;
             }
@@ -48,6 +49,9 @@ pub(super) unsafe fn register_hotkeys(registered: &mut Vec<i32>) {
             } else {
                 errors.push(format!("ホットキー '{text}' を登録できません (他のアプリが使用中の可能性)"));
             }
+        }
+        if let Some(tx) = super::hook::lock(&HOTKEY_REPLY).take() {
+            let _ = tx.send(errors);
         }
     }
 }

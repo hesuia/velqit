@@ -133,15 +133,43 @@ struct Shared {
 struct Running {
     stop: Arc<AtomicBool>,
     threads: Vec<JoinHandle<()>>,
+    shared: Arc<Shared>,
+    out: Arc<Mutex<Output>>,
 }
 
 impl Running {
+    /// Stops the workers (dropping their devices releases the grab), then lets go of any
+    /// output still held so nothing stays down once the virtual keyboard is gone.
     fn stop(self) {
         self.stop.store(true, Ordering::Relaxed);
         for t in self.threads {
             let _ = t.join();
         }
+        let actions = lock(&self.shared.engine).release_all();
+        emit_actions(&mut lock(&self.out), actions);
     }
+}
+
+/// Emits engine actions on the virtual keyboard (outside the normal event path).
+fn emit_actions(out: &mut Output, actions: Vec<Action>) {
+    let mut events = Vec::new();
+    for a in actions {
+        let (Action::Out(vk, down) | Action::Temp(vk, down)) = a;
+        if let Some(c) = to_code(vk) {
+            if matches!(a, Action::Out(..)) {
+                out.held[c as usize] = down;
+            }
+            events.push(InputEvent::new(EventType::KEY.0, c, down as i32));
+        }
+    }
+    if !events.is_empty() {
+        let _ = out.dev.emit(&events);
+    }
+}
+
+/// Locks, ignoring poisoning: the guarded state stays usable after a panicked worker.
+fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|e| e.into_inner())
 }
 
 pub struct Remapper {
@@ -157,8 +185,11 @@ impl Remapper {
 
     /// Installs the rules and (re)starts or stops the keyboard grab; returns error messages.
     pub fn apply(&self, rules: &[RemapRule]) -> Vec<String> {
-        let mut errors = self.shared.engine.lock().unwrap().set_rules(rules);
-        self.shared.has_rules.store(rules.iter().any(|r| r.enabled), Ordering::Relaxed);
+        let mut engine = lock(&self.shared.engine);
+        let mut errors = engine.set_rules(rules);
+        // Only valid rules count: an invalid one alone must not grab the keyboards.
+        self.shared.has_rules.store(engine.has_rules(), Ordering::Relaxed);
+        drop(engine);
         if let Err(e) = self.reconcile() {
             errors.push(e);
         }
@@ -166,22 +197,28 @@ impl Remapper {
     }
 
     pub fn set_paused(&self, paused: bool) {
-        self.shared.engine.lock().unwrap().set_paused(paused);
+        lock(&self.shared.engine).set_paused(paused);
     }
 
     pub fn start_capture(&self) {
-        *self.shared.capture.lock().unwrap() = Some(Capture::default());
+        // Capture first, so no new output can start; then release the held ones, whose key-ups
+        // the capture will swallow.
+        *lock(&self.shared.capture) = Some(Capture::default());
+        if let Some(r) = lock(&self.running).as_ref() {
+            let actions = lock(&self.shared.engine).release_all();
+            emit_actions(&mut lock(&r.out), actions);
+        }
         let _ = self.reconcile();
     }
 
     pub fn cancel_capture(&self) {
-        *self.shared.capture.lock().unwrap() = None;
+        *lock(&self.shared.capture) = None;
         let _ = self.reconcile();
     }
 
     pub fn poll_capture(&self) -> Option<Vec<u16>> {
         let keys = {
-            let mut cap = self.shared.capture.lock().unwrap();
+            let mut cap = lock(&self.shared.capture);
             if !cap.as_ref().is_some_and(|c| c.done) {
                 return None;
             }
@@ -192,7 +229,7 @@ impl Remapper {
     }
 
     pub fn shutdown(&self) {
-        if let Some(r) = self.running.lock().unwrap().take() {
+        if let Some(r) = lock(&self.running).take() {
             r.stop();
         }
     }
@@ -200,8 +237,8 @@ impl Remapper {
     /// Grabs the keyboards while there is something to do (rules or a capture), releases
     /// them otherwise so a plain session never depends on us.
     fn reconcile(&self) -> Result<(), String> {
-        let mut running = self.running.lock().unwrap();
-        let want = self.shared.has_rules.load(Ordering::Relaxed) || self.shared.capture.lock().unwrap().is_some();
+        let mut running = lock(&self.running);
+        let want = self.shared.has_rules.load(Ordering::Relaxed) || lock(&self.shared.capture).is_some();
         // Rules and capture state are read live by the workers, so only start or stop.
         match (want, running.is_some()) {
             (true, false) => *running = Some(start(&self.shared)?),
@@ -215,9 +252,17 @@ impl Remapper {
 const PERMISSION_HINT: &str = "/dev/input/event* と /dev/uinput へのアクセス権限が必要です(inputグループへの追加など)";
 
 fn start(shared: &Arc<Shared>) -> Result<Running, String> {
+    let mut devices: Vec<Device> = evdev::enumerate().map(|(_, d)| d).filter(is_keyboard).collect();
+    // The virtual keyboard must be able to send every key the grabbed keyboards have (numpad,
+    // media keys, ...), not only the ones in the table, or those keys would be lost.
     let mut keys = AttributeSet::<KeyCode>::new();
     for &(_, code) in PAIRS {
         keys.insert(KeyCode::new(code));
+    }
+    for d in &devices {
+        for k in d.supported_keys().into_iter().flat_map(|k| k.iter()) {
+            keys.insert(k);
+        }
     }
     let dev = VirtualDevice::builder()
         .and_then(|b| b.name(VIRTUAL_NAME).with_keys(&keys))
@@ -226,24 +271,30 @@ fn start(shared: &Arc<Shared>) -> Result<Running, String> {
     let out = Arc::new(Mutex::new(Output { dev, held: [false; CODE_COUNT] }));
 
     let stop_flag = Arc::new(AtomicBool::new(false));
+    let running = |threads| Running { stop: stop_flag.clone(), threads, shared: shared.clone(), out: out.clone() };
     let mut threads = Vec::new();
-    for (_, mut device) in evdev::enumerate() {
-        if !is_keyboard(&device) || device.set_nonblocking(true).is_err() || device.grab().is_err() {
+    let mut grab_error = None;
+    for mut device in devices.drain(..) {
+        if let Err(e) = device.set_nonblocking(true).and_then(|()| device.grab()) {
+            grab_error = Some(e);
             continue;
         }
         let (shared, out, stop) = (shared.clone(), out.clone(), stop_flag.clone());
         match std::thread::Builder::new().name("velqit-evdev".into()).spawn(move || run_device(device, &shared, &out, &stop)) {
             Ok(t) => threads.push(t),
             Err(e) => {
-                Running { stop: stop_flag.clone(), threads }.stop();
+                running(threads).stop();
                 return Err(e.to_string());
             }
         }
     }
     if threads.is_empty() {
-        return Err(format!("キーボードデバイスを開けません: {PERMISSION_HINT}"));
+        return Err(match grab_error {
+            Some(e) => format!("キーボードを占有できません ({e}): {PERMISSION_HINT}"),
+            None => format!("キーボードデバイスを開けません: {PERMISSION_HINT}"),
+        });
     }
-    Ok(Running { stop: stop_flag, threads })
+    Ok(running(threads))
 }
 
 fn is_keyboard(dev: &Device) -> bool {
@@ -272,16 +323,16 @@ fn run_device(mut dev: Device, shared: &Shared, out: &Mutex<Output>, stop: &Atom
 }
 
 fn handle_key(shared: &Shared, out: &Mutex<Output>, code: u16, value: i32) {
-    let mut out = out.lock().unwrap();
+    let mut out = lock(out);
     let emit = {
-        if let Some(cap) = shared.capture.lock().unwrap().as_mut() {
+        if let Some(cap) = lock(&shared.capture).as_mut() {
             // Recording a combination for the editor: swallow every key.
             if let (Some(vk), true) = (to_vk(code), value != 2) {
                 cap.feed(vk, value != 0);
             }
             return;
         }
-        let mut engine = shared.engine.lock().unwrap();
+        let mut engine = lock(&shared.engine);
         let Output { held, .. } = &mut *out;
         process(&mut engine, held, code, value)
     };

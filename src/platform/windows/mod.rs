@@ -18,7 +18,7 @@ use crate::remap::Capture;
 use crate::remap::{Action, Engine};
 use crossbeam_channel::Sender;
 use hook::{CAPTURE, ENGINE, send};
-use hotkey::{HOTKEY_ERRORS, PENDING_HOTKEYS};
+use hotkey::{HOTKEY_REPLY, WANTED_HOTKEYS};
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicIsize, AtomicU32, Ordering};
 use std::time::Duration;
@@ -59,29 +59,25 @@ impl Platform {
     }
 
     pub fn set_remap_paused(&self, paused: bool) {
-        ENGINE.lock().unwrap().get_or_insert_with(Engine::new).set_paused(paused);
+        hook::lock(&ENGINE).get_or_insert_with(Engine::new).set_paused(paused);
     }
 
     pub fn apply(&self, settings: &Settings) -> Vec<String> {
-        let mut errors = ENGINE.lock().unwrap().get_or_insert_with(Engine::new).set_rules(&settings.remaps);
+        let mut errors = hook::lock(&ENGINE).get_or_insert_with(Engine::new).set_rules(&settings.remaps);
 
         let hk = &settings.hotkeys;
-        *PENDING_HOTKEYS.lock().unwrap() =
+        *hook::lock(&WANTED_HOTKEYS) =
             vec![(HotkeyAction::Clipboard, hk.clipboard.clone()), (HotkeyAction::Snippets, hk.snippets.clone()), (HotkeyAction::NewNote, hk.new_note.clone())];
         // Hotkeys belong to the thread that registers them, so let the platform thread do it
         // and wait briefly for its result.
-        HOTKEY_ERRORS.lock().unwrap().clear();
+        let (tx, rx) = std::sync::mpsc::channel();
+        *hook::lock(&HOTKEY_REPLY) = Some(tx);
         let tid = self.thread_id.load(Ordering::Relaxed);
         unsafe {
             let _ = PostThreadMessageW(tid, WM_APPLY_HOTKEYS, WPARAM(0), LPARAM(0));
         }
-        for _ in 0..50 {
-            if PENDING_HOTKEYS.lock().unwrap().is_empty() {
-                break;
-            }
-            std::thread::sleep(Duration::from_millis(5));
-        }
-        errors.extend(HOTKEY_ERRORS.lock().unwrap().drain(..));
+        // On timeout the hotkeys are still registered later; only their errors are not shown.
+        errors.extend(rx.recv_timeout(Duration::from_millis(250)).unwrap_or_default());
         errors
     }
 
@@ -106,16 +102,19 @@ impl Platform {
     }
 
     pub fn start_capture(&self) {
-        *CAPTURE.lock().unwrap() = Some(Capture::default());
+        // Capture first, so no new output can start; then release the held ones, whose key-ups
+        // the capture will swallow.
+        *hook::lock(&CAPTURE) = Some(Capture::default());
+        hook::release_all();
     }
 
     pub fn cancel_capture(&self) {
-        *CAPTURE.lock().unwrap() = None;
+        *hook::lock(&CAPTURE) = None;
     }
 
     /// Returns the recorded keys once every captured key has been released.
     pub fn poll_capture(&self) -> Option<Vec<u16>> {
-        let mut cap = CAPTURE.lock().unwrap();
+        let mut cap = hook::lock(&CAPTURE);
         if cap.as_ref().is_some_and(|c| c.done) {
             return cap.take().map(|c| c.keys);
         }
@@ -123,6 +122,7 @@ impl Platform {
     }
 
     pub fn shutdown(&self) {
+        hook::release_all();
         unsafe {
             let hwnd = TRAY_HWND.load(Ordering::Relaxed);
             if hwnd != 0 {
@@ -179,7 +179,8 @@ unsafe fn platform_thread(id_tx: std::sync::mpsc::Sender<u32>) {
         let _tray = tray::create_tray();
         let mut registered = Vec::new();
 
-        while GetMessageW(&mut msg, None, 0, 0).as_bool() {
+        // GetMessageW returns -1 on error, which `as_bool` would treat as a message.
+        while GetMessageW(&mut msg, None, 0, 0).0 > 0 {
             match msg.message {
                 WM_HOTKEY => {
                     PREV_WINDOW.store(GetForegroundWindow().0 as isize, Ordering::Relaxed);

@@ -149,6 +149,31 @@ impl Engine {
         self.paused = paused;
     }
 
+    /// Whether any valid rule is installed.
+    #[cfg_attr(windows, allow(dead_code))]
+    pub fn has_rules(&self) -> bool {
+        !self.rules.is_empty()
+    }
+
+    /// Releases every output currently held and forgets held prefixes. Used when key events
+    /// stop reaching the engine (shutdown, capture, keyboard grab released), so that no
+    /// injected key stays down.
+    pub fn release_all(&mut self) -> Vec<Action> {
+        let mut actions = Vec::new();
+        for i in 0..self.active.len() {
+            if let Some(a) = self.active[i].take() {
+                actions.extend(self.release(a));
+            }
+        }
+        self.prefix_held.fill(false);
+        for a in &actions {
+            if let Action::Out(vk, down) = *a {
+                self.observe(vk, down);
+            }
+        }
+        actions
+    }
+
     pub fn paused(&self) -> bool {
         self.paused
     }
@@ -338,6 +363,19 @@ mod tests {
         let mut e = engine(&[("CapsLock", "LCtrl")]);
         assert_eq!(e.handle(0x14, true), Some(vec![Out(LCTRL, true)]));
         assert_eq!(e.handle(0x14, false), Some(vec![Out(LCTRL, false)]));
+        assert_eq!(e.handle(H, true), None);
+    }
+
+    #[test]
+    fn release_all_lets_go_of_held_outputs() {
+        let mut e = engine(&[("CapsLock", "LCtrl"), ("Henkan+H", "Left")]);
+        e.handle(0x14, true);
+        e.handle(HENKAN, true);
+        assert_eq!(e.release_all(), vec![Out(LCTRL, false)]);
+        assert_eq!(e.release_all(), vec![]);
+        // The orphaned key-ups pass through; the prefix no longer counts as held.
+        assert_eq!(e.handle(0x14, false), None);
+        assert_eq!(e.handle(HENKAN, false), None);
         assert_eq!(e.handle(H, true), None);
     }
 

@@ -1,9 +1,9 @@
 //! Tray icon window: menu, clipboard-change listener.
 
-use super::hook::ENGINE;
+use super::hook::{ENGINE, lock};
 use super::{Event, emit};
 use crate::remap::Engine;
-use std::sync::atomic::{AtomicIsize, Ordering};
+use std::sync::atomic::{AtomicIsize, AtomicU32, Ordering};
 use windows::Win32::Foundation::*;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Shell::*;
@@ -17,6 +17,8 @@ const MENU_PAUSE_REMAP: usize = 3;
 const MENU_PAUSE_CLIP: usize = 4;
 
 pub(super) static TRAY_HWND: AtomicIsize = AtomicIsize::new(0);
+/// Broadcast when Explorer (re)starts; the icon has to be added again then.
+static TASKBAR_CREATED: AtomicU32 = AtomicU32::new(0);
 
 pub(super) fn tray_data(hwnd: HWND) -> NOTIFYICONDATAW {
     let mut nid = NOTIFYICONDATAW {
@@ -40,14 +42,18 @@ unsafe extern "system" fn tray_wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lpa
             crate::clipboard::notify();
             return LRESULT(0);
         }
+        if msg != 0 && msg == TASKBAR_CREATED.load(Ordering::Relaxed) {
+            let _ = Shell_NotifyIconW(NIM_ADD, &tray_data(hwnd));
+            return LRESULT(0);
+        }
         if msg == WM_TRAY {
             match (lparam.0 & 0xFFFF) as u32 {
                 WM_LBUTTONUP => emit(Event::TrayOpen),
                 WM_RBUTTONUP => {
-                    let menu = CreatePopupMenu().unwrap();
+                    let Ok(menu) = CreatePopupMenu() else { return LRESULT(0) };
                     let _ = AppendMenuW(menu, MF_STRING, MENU_OPEN, w!("開く"));
                     let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
-                    let remap_paused = ENGINE.lock().unwrap().as_ref().is_some_and(Engine::paused);
+                    let remap_paused = lock(&ENGINE).as_ref().is_some_and(Engine::paused);
                     let checked = |on: bool| if on { MF_CHECKED } else { MF_UNCHECKED };
                     let _ = AppendMenuW(menu, MF_STRING | checked(remap_paused), MENU_PAUSE_REMAP, w!("キーリマップを一時停止"));
                     let _ = AppendMenuW(menu, MF_STRING | checked(crate::clipboard::is_paused()), MENU_PAUSE_CLIP, w!("クリップボード履歴を一時停止"));
@@ -81,14 +87,14 @@ pub(super) unsafe fn create_tray() -> Option<HWND> {
         let class = WNDCLASSW { lpfnWndProc: Some(tray_wndproc), hInstance: instance, lpszClassName: w!("VelqitTray"), ..Default::default() };
         RegisterClassW(&class);
         let hwnd = CreateWindowExW(WINDOW_EX_STYLE(0), w!("VelqitTray"), w!("velqit"), WINDOW_STYLE(0), 0, 0, 0, 0, None, None, Some(instance), None).ok()?;
-        let nid = tray_data(hwnd);
-        if !Shell_NotifyIconW(NIM_ADD, &nid).as_bool() {
-            return None;
-        }
         TRAY_HWND.store(hwnd.0 as isize, Ordering::Relaxed);
+        TASKBAR_CREATED.store(RegisterWindowMessageW(w!("TaskbarCreated")), Ordering::Relaxed);
+        // Independent of the icon: clipboard changes are reported even if the taskbar is not up yet.
         if let Err(e) = windows::Win32::System::DataExchange::AddClipboardFormatListener(hwnd) {
             eprintln!("failed to listen for clipboard updates: {e}");
         }
+        // May fail early at login before Explorer is ready; TaskbarCreated adds it later then.
+        let _ = Shell_NotifyIconW(NIM_ADD, &tray_data(hwnd));
         Some(hwnd)
     }
 }
