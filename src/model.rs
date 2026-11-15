@@ -236,17 +236,26 @@ pub struct ClipFilter {
 }
 
 impl ClipFilter {
-    pub fn matches(&self, e: &ClipEntry, now: u64) -> bool {
+    /// Parses the query once and returns a predicate for the entries to show.
+    pub fn matcher(&self, now: u64) -> impl Fn(&ClipEntry) -> bool {
         let p = crate::search::Parsed::new(&self.query);
-        if p.ty.is_some_and(|t| !t.matches(e))
-            || p.app.as_ref().is_some_and(|a| !e.source.app.to_lowercase().contains(a.as_str()))
-            || e.time < p.period.since(now)
-            || (p.pinned && !e.pinned)
-            || (p.edited && e.edited.is_none())
-        {
-            return false;
+        let since = p.period.since(now);
+        move |e| {
+            if p.ty.is_some_and(|t| !t.matches(e))
+                || p.app.as_ref().is_some_and(|a| !e.source.app.to_lowercase().contains(a.as_str()))
+                || e.time < since
+                || (p.pinned && !e.pinned)
+                || (p.edited && e.edited.is_none())
+            {
+                return false;
+            }
+            p.text.is_empty() || e.text.to_lowercase().contains(&p.text) || e.source.title.to_lowercase().contains(&p.text)
         }
-        p.text.is_empty() || e.text.to_lowercase().contains(&p.text) || e.source.title.to_lowercase().contains(&p.text)
+    }
+
+    #[cfg(test)]
+    pub fn matches(&self, e: &ClipEntry, now: u64) -> bool {
+        self.matcher(now)(e)
     }
 }
 
@@ -316,6 +325,32 @@ impl Default for Settings {
     }
 }
 
+/// What [`Data::load`] found.
+pub struct Loaded {
+    pub data: Data,
+    /// A problem the user should hear about (shown in the status bar).
+    pub warning: Option<String>,
+    /// False when `data.json` exists but could not be read or moved aside, so saving would overwrite it.
+    pub writable: bool,
+}
+
+/// Writes `bytes` to a temporary file next to `path`, flushes it to disk and renames it over
+/// `path`, so a crash leaves either the old or the new file, never a truncated one.
+fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    use std::io::Write;
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    let mut tmp = path.as_os_str().to_owned();
+    tmp.push(".tmp");
+    let tmp = PathBuf::from(tmp);
+    let mut f = std::fs::File::create(&tmp)?;
+    f.write_all(bytes)?;
+    f.sync_all()?;
+    drop(f);
+    std::fs::rename(tmp, path)
+}
+
 #[derive(Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Data {
@@ -334,17 +369,37 @@ impl Data {
         Self::dir().join("data.json")
     }
 
-    pub fn load() -> Self {
-        let mut d = match std::fs::read(Self::path()) {
-            Ok(bytes) => serde_json::from_slice(&bytes).unwrap_or_else(|e| {
-                eprintln!("data.json is broken ({e}); backing it up and starting fresh");
-                let _ = std::fs::rename(Self::path(), Self::dir().join("data.json.broken"));
-                Self::default()
-            }),
-            Err(_) => Self::default(),
-        };
+    /// Reads `data.json`. A missing file gives empty data; a broken one is moved aside first.
+    pub fn load() -> Loaded {
+        let path = Self::path();
+        let fresh = |warning: String, writable| Loaded { data: Data::default(), warning: Some(warning), writable };
+        match std::fs::read(&path) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Loaded { data: Data::default(), warning: None, writable: true },
+            // The file is there but unreadable (locked, no permission, ...): saving would destroy it.
+            Err(e) => fresh(format!("data.json を読み込めませんでした（{e}）。上書きしないよう保存を止めています"), false),
+            Ok(bytes) => match Self::parse(&bytes) {
+                Ok(data) => Loaded { data, warning: None, writable: true },
+                Err(e) => {
+                    let broken = Self::dir().join(format!("data-broken-{}.json", stamp(now())));
+                    match std::fs::rename(&path, &broken) {
+                        Ok(()) => fresh(format!("data.json が壊れていたため {} に退避し、空の状態で開始しました（{e}）", broken.display()), true),
+                        Err(re) => fresh(format!("data.json が壊れていて退避もできませんでした（{e} / {re}）。上書きしないよう保存を止めています"), false),
+                    }
+                }
+            },
+        }
+    }
+
+    /// Parses saved data. Rejects JSON that has none of the known sections, so that importing an
+    /// unrelated file cannot replace everything with empty data.
+    fn parse(bytes: &[u8]) -> Result<Data, String> {
+        let v: serde_json::Value = serde_json::from_slice(bytes).map_err(|e| e.to_string())?;
+        if !v.as_object().is_some_and(|o| ["settings", "history", "snippets", "notes"].iter().any(|k| o.contains_key(*k))) {
+            return Err("velqit のデータではありません".into());
+        }
+        let mut d: Data = serde_json::from_value(v).map_err(|e| e.to_string())?;
         d.normalize();
-        d
+        Ok(d)
     }
 
     /// Fills in metadata missing from data written by older versions.
@@ -358,10 +413,7 @@ impl Data {
     }
 
     pub fn save(&self) -> std::io::Result<()> {
-        std::fs::create_dir_all(Self::dir())?;
-        let tmp = Self::dir().join("data.json.tmp");
-        std::fs::write(&tmp, serde_json::to_vec_pretty(self)?)?;
-        std::fs::rename(tmp, Self::path())
+        write_atomic(&Self::path(), &serde_json::to_vec_pretty(self)?)
     }
 
     pub fn backups_dir() -> PathBuf {
@@ -404,9 +456,7 @@ impl Data {
 
     pub fn load_file(path: &Path) -> Result<Data, String> {
         let bytes = std::fs::read(path).map_err(|e| e.to_string())?;
-        let mut d: Data = serde_json::from_slice(&bytes).map_err(|e| format!("読み込めない形式です: {e}"))?;
-        d.normalize();
-        Ok(d)
+        Self::parse(&bytes).map_err(|e| format!("読み込めない形式です: {e}"))
     }
 
     /// Adds items from `other` that are not present yet. Settings are left alone.
@@ -456,9 +506,8 @@ impl Data {
 
     /// Writes a timestamped copy of the data into `dir` and prunes old generations.
     pub fn backup_to(&self, dir: &Path, keep: usize) -> std::io::Result<PathBuf> {
-        std::fs::create_dir_all(dir)?;
         let path = dir.join(format!("data-{}.json", stamp(now())));
-        std::fs::write(&path, serde_json::to_vec_pretty(self)?)?;
+        write_atomic(&path, &serde_json::to_vec_pretty(self)?)?;
         let backups = Self::list_backups(dir);
         for old in backups.iter().skip(keep.max(1)) {
             let _ = std::fs::remove_file(&old.path);
@@ -561,7 +610,12 @@ fn local_midnight(t: u64) -> u64 {
 
 /// Short human-readable age like "3分前".
 pub fn ago(t: u64) -> String {
-    let d = now().saturating_sub(t);
+    ago_from(t, now())
+}
+
+/// Like [`ago`], relative to `now` (taken once when formatting many rows).
+pub fn ago_from(t: u64, now: u64) -> String {
+    let d = now.saturating_sub(t);
     match d {
         0..60 => "たった今".into(),
         60..3600 => format!("{}分前", d / 60),
@@ -738,6 +792,29 @@ mod tests {
         let names: Vec<_> = Data::list_backups(&dir).iter().map(|b| b.path.file_name().unwrap().to_string_lossy().into_owned()).collect();
         assert_eq!(names.len(), 2);
         assert!(!names.contains(&"data-20260101-000000.json".to_string()));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn parse_rejects_foreign_json() {
+        assert!(Data::parse(b"{}").is_err());
+        assert!(Data::parse(b"[1, 2]").is_err());
+        assert!(Data::parse(b"{\"notes\": [}").is_err());
+        assert!(Data::parse(b"{\"history\": \"x\"}").is_err());
+        let d = Data::parse(br#"{"notes": [], "history": [{"text": "a", "time": 5}]}"#).unwrap();
+        // normalize() ran: the creation time is filled in.
+        assert_eq!(d.history[0].created, 5);
+    }
+
+    #[test]
+    fn write_atomic_replaces_and_leaves_no_temp() {
+        let dir = std::env::temp_dir().join(format!("velqit-atomic-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let path = dir.join("data.json");
+        write_atomic(&path, b"one").unwrap();
+        write_atomic(&path, b"two").unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), b"two");
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -13,7 +13,7 @@ export global DataTab {
     in property <int> replace-key;
     callback settings-changed();
     callback backup-now();
-    callback restore(int);
+    callback restore(string);
     callback export-json();
     callback export-markdown();
     callback import-merge();
@@ -43,10 +43,10 @@ export component DataTabView inherits ScrollView {
                 }
                 HorizontalLayout { alignment: start; Btn { text: "今すぐバックアップ"; clicked => { DataTab.backup-now(); } } }
                 if DataTab.backups.length == 0: Dim { text: "まだバックアップはありません。"; }
-                for b[i] in DataTab.backups: HorizontalLayout {
+                for b in DataTab.backups: HorizontalLayout {
                     spacing: 12px;
                     Text { text: b.when; vertical-alignment: center; overflow: elide; horizontal-stretch: 1; min-width: 0px; preferred-width: 0px; }
-                    Btn { text: "復元"; clicked => { DataTab.restore(i); } }
+                    Btn { text: "復元"; clicked => { DataTab.restore(b.file); } }
                 }
                 Dim { text: "保存先: " + DataTab.backups-dir; }
             }

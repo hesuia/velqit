@@ -35,7 +35,6 @@ export global SettingsTab {
 
 component HotkeyRow inherits HorizontalLayout {
     in property <string> label;
-    in property <string> what;
     in-out property <string> value;
     callback edited();
     spacing: 12px;
@@ -110,7 +109,7 @@ export component SettingsTabView inherits ScrollView {
                     ComboBox {
                         width: 150px;
                         model: SettingsTab.renderers;
-                        current-index: SettingsTab.renderer-index;
+                        current-index <=> SettingsTab.renderer-index;
                         selected(_) => { SettingsTab.renderer-selected(self.current-index); }
                     }
                     Dim {

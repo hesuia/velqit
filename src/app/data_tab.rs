@@ -25,10 +25,11 @@ pub fn setup(w: &MainWindow) {
             s.data_refresh();
         });
     });
-    c.on_restore(|i| {
+    c.on_restore(|file| {
         with_state(|s| {
+            // By name, not row: an automatic backup may have been added since the list was shown.
             let backups = Data::list_backups(&Data::backups_dir());
-            let Some(b) = backups.get(i as usize) else { return };
+            let Some(b) = backups.iter().find(|b| b.path.file_name().is_some_and(|n| n == file.as_str())) else { return };
             match Data::load_file(&b.path) {
                 Ok(d) => {
                     s.backup_now();

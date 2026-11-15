@@ -1,4 +1,4 @@
-use super::text::{model_of, one_line, preview, strings};
+use super::text::{model_of, one_line, strings, truncate};
 use super::{State, Tab, with_state};
 use crate::model::{self, ClipKind, Snippet};
 use crate::search;
@@ -61,7 +61,7 @@ pub fn setup(w: &MainWindow) {
             let last = s.clip_items.len().saturating_sub(1);
             s.clip_sel = if d < 0 { s.clip_sel.saturating_sub(1) } else { (s.clip_sel + 1).min(last) };
             s.confirm_key += 1;
-            s.clip_refresh();
+            s.clip_refresh_selection();
         });
     });
     c.on_enter(|| {
@@ -234,7 +234,7 @@ pub fn setup(w: &MainWindow) {
         with_state(|s| {
             let Some(i) = s.clip_current() else { return };
             let e = &s.data.history[i];
-            let name = preview(e.text.lines().find(|l| !l.trim().is_empty()).unwrap_or("新しいスニペット"), 30);
+            let name = one_line(e.text.lines().find(|l| !l.trim().is_empty()).unwrap_or("新しいスニペット"), 30);
             let sn = Snippet::new(name, e.text.clone(), e.source.clone());
             s.data.snippets.push(sn);
             s.snip_sel = Some(s.data.snippets.len() - 1);
@@ -246,11 +246,7 @@ pub fn setup(w: &MainWindow) {
         with_state(|s| {
             let Some(i) = s.clip_current() else { return };
             let (body, source) = (s.data.history[i].text.clone(), s.data.history[i].source.clone());
-            s.new_note();
-            if let Some(n) = s.data.notes.last_mut() {
-                n.body = body;
-                n.source = source;
-            }
+            s.new_note(body, source);
             s.go(Tab::Notes);
         });
     });
@@ -272,7 +268,7 @@ enum Row {
 
 impl State {
     /// History index of the entry under the cursor.
-    fn clip_current(&self) -> Option<usize> {
+    pub(super) fn clip_current(&self) -> Option<usize> {
         self.clip_items.get(self.clip_sel).copied()
     }
 
@@ -326,14 +322,21 @@ impl State {
     pub fn clip_refresh(&mut self) {
         let now = model::now();
         let history = &self.data.history;
-        let mut items: Vec<usize> = (0..history.len()).filter(|&i| self.clip_filter.matches(&history[i], now)).collect();
+        let mut items: Vec<usize> = {
+            let matches = self.clip_filter.matcher(now);
+            (0..history.len()).filter(|&i| matches(&history[i])).collect()
+        };
         items.sort_by_key(|&i| !history[i].pinned);
+        if let Some((kind, text)) = &self.clip_follow
+            && let Some(k) = items.iter().position(|&i| history[i].kind == *kind && history[i].text == *text)
+        {
+            self.clip_sel = k;
+        }
         self.clip_sel = self.clip_sel.min(items.len().saturating_sub(1));
 
         let any_pinned = items.first().is_some_and(|&i| history[i].pinned);
         let mut rows = Vec::new();
         let mut map = Vec::new();
-        let mut sel_row = -1;
         let header = |t: &str| ListItem { text: t.into(), meta: "".into(), star: -1, header: true };
         for (k, &i) in items.iter().enumerate() {
             let e = &history[i];
@@ -348,11 +351,7 @@ impl State {
                 ClipKind::Files => format!("[ファイル] {}", one_line(&e.text, 300)),
                 _ => one_line(&e.text, 300),
             };
-            let meta = model::ago(e.time);
-            if k == self.clip_sel {
-                sel_row = rows.len() as i32;
-            }
-            rows.push(ListItem { text: text.into(), meta: meta.into(), star: e.pinned as i32, header: false });
+            rows.push(ListItem { text: text.into(), meta: model::ago_from(e.time, now).into(), star: e.pinned as i32, header: false });
             map.push(Some(k));
         }
         self.clip_rows = map;
@@ -366,30 +365,43 @@ impl State {
         let sugg_sel = self.clip_sugg_sel.min(sugg.len().saturating_sub(1));
         self.clip_sugg = sugg;
         self.clip_sugg_sel = sugg_sel;
-
-        let current = items.get(self.clip_sel).copied();
         self.clip_items = items;
-        // An edit belongs to the entry it started on; drop it if the selection moved away.
-        let key = current.map(|i| (history[i].kind, history[i].text.clone()));
-        if self.clip_edit.as_ref().is_some_and(|ed| Some(ed.clone()) != key) {
-            self.clip_edit = None;
-        }
 
         let count = format!("{} / {} 件", self.clip_items.len(), self.data.history.len());
         let choose = self.choose_label();
+        let c = self.win().global::<Clip>();
+        c.set_rows(model_of(rows));
+        c.set_count(count.into());
+        c.set_has_history(!self.data.history.is_empty());
+        c.set_choose_label(choose.into());
+        c.set_suggestions(strings(sugg_labels));
+        c.set_sugg_selected(sugg_sel as i32);
+        self.clip_refresh_selection();
+    }
+
+    /// The highlighted row and the detail pane; enough when only the cursor moved.
+    fn clip_refresh_selection(&mut self) {
+        let history = &self.data.history;
+        let current = self.clip_current();
+        // An edit belongs to the entry it started on; drop it if the selection moved away.
+        let edit_dropped = self.clip_edit.as_ref().is_some_and(|(kind, text)| current.is_none_or(|i| history[i].kind != *kind || history[i].text != *text));
+        if edit_dropped {
+            self.clip_edit = None;
+        }
+        let sel_row = self.clip_rows.iter().position(|r| *r == Some(self.clip_sel)).filter(|_| current.is_some()).map_or(-1, |r| r as i32);
+        let f = &self.clip_filter;
         let can_filter_app = current.is_some_and(|i| {
             let app = &history[i].source.app;
             !app.is_empty() && !f.query.to_lowercase().split_whitespace().any(|w| w.strip_prefix("app:").is_some_and(|a| app.to_lowercase().contains(a)))
         });
         let c = self.win().global::<Clip>();
-        c.set_rows(model_of(rows));
         c.set_selected(sel_row);
-        c.set_count(count.into());
-        c.set_choose_label(choose.into());
-        c.set_suggestions(strings(sugg_labels));
-        c.set_sugg_selected(sugg_sel as i32);
         c.set_select_key(self.confirm_key);
         c.set_editing(self.clip_edit.is_some());
+        if edit_dropped {
+            // The hints shown depend on whether an edit is open.
+            self.refresh_shell();
+        }
 
         let Some(i) = current else {
             c.set_has_detail(false);
@@ -419,8 +431,8 @@ impl State {
         c.set_is_text(e.kind == ClipKind::Text);
         c.set_pinned(e.pinned);
         c.set_meta(model_of(meta));
-        c.set_text(preview(&e.text, 5000).into());
-        c.set_original(e.original.as_deref().map(|o| preview(o, 5000)).unwrap_or_default().into());
+        c.set_text(truncate(&e.text, 5000).into());
+        c.set_original(e.original.as_deref().map(|o| truncate(o, 5000)).unwrap_or_default().into());
         c.set_can_filter_app(can_filter_app);
     }
 }

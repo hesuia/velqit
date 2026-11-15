@@ -53,6 +53,10 @@ impl Tab {
 pub struct State {
     data: Data,
     dirty: bool,
+    /// False when `data.json` could not be read at startup; saving would overwrite it.
+    writable: bool,
+    /// The last save failed (already reported).
+    save_failed: bool,
     platform: Platform,
     clip_rx: Receiver<ClipItem>,
     ev_rx: Receiver<Event>,
@@ -77,6 +81,8 @@ pub struct State {
     clip_sugg_sel: usize,
     clip_sugg_off: bool,
     clip_edit: Option<(ClipKind, String)>,
+    /// Entry the cursor should stay on through the next refresh (set while new history arrives).
+    clip_follow: Option<(ClipKind, String)>,
     // snippets tab
     snip_sort: SnippetSort,
     snip_items: Vec<usize>,
@@ -111,11 +117,17 @@ pub fn with_state<R>(f: impl FnOnce(&mut State) -> R) -> Option<R> {
     STATE.with(|s| s.try_borrow_mut().ok().and_then(|mut s| s.as_mut().map(f)))
 }
 
+/// Debug aids that open a window at startup (`--tab N`, `--open-note`).
+pub struct Startup {
+    pub tab: i32,
+    pub open_note: bool,
+}
+
 /// Runs the event loop until the user quits from the tray.
-pub fn run(data: Data, start_hidden: bool, tab: i32) {
+pub fn run(loaded: model::Loaded, startup: Option<Startup>) {
     // The platform code needs the event loop to exist (it removes winit's raw-input
     // registration), so everything else starts from inside the loop.
-    Timer::single_shot(Duration::ZERO, move || start(data, start_hidden, tab));
+    Timer::single_shot(Duration::ZERO, move || start(loaded, startup));
     slint::run_event_loop_until_quit().expect("event loop");
     with_state(|s| {
         s.save();
@@ -123,7 +135,8 @@ pub fn run(data: Data, start_hidden: bool, tab: i32) {
     });
 }
 
-fn start(data: Data, start_hidden: bool, tab: i32) {
+fn start(loaded: model::Loaded, startup: Option<Startup>) {
+    let model::Loaded { data, warning, writable } = loaded;
     let (clip_tx, clip_rx) = crossbeam_channel::unbounded();
     let (ev_tx, ev_rx) = crossbeam_channel::unbounded();
     // Background threads queue work, then ask the UI thread to drain it.
@@ -139,13 +152,15 @@ fn start(data: Data, start_hidden: bool, tab: i32) {
         draft_remaps: data.settings.remaps.clone(),
         data,
         dirty: false,
+        writable,
+        save_failed: false,
         platform,
         clip_rx,
         ev_rx,
         window: None,
         last_expire: Instant::now(),
         errors,
-        status: String::new(),
+        status: warning.unwrap_or_default(),
         remap_paused: false,
         clip_paused: false,
         tab: Tab::Clipboard,
@@ -158,6 +173,7 @@ fn start(data: Data, start_hidden: bool, tab: i32) {
         clip_sugg_sel: 0,
         clip_sugg_off: false,
         clip_edit: None,
+        clip_follow: None,
         snip_sort: SnippetSort::Name,
         snip_items: Vec::new(),
         snip_sel: None,
@@ -180,11 +196,11 @@ fn start(data: Data, start_hidden: bool, tab: i32) {
         with_state(State::tick);
     });
     TIMER.with(|t| *t.borrow_mut() = Some(timer));
-    if !start_hidden {
+    if let Some(startup) = startup {
         with_state(|s| {
-            s.show(Tab::from_index(tab));
+            s.show(Tab::from_index(startup.tab));
             // Debug aid: `--open-note` also opens the first note in its own window.
-            if std::env::args().any(|a| a == "--open-note")
+            if startup.open_note
                 && let Some(id) = s.data.notes.first().map(|n| n.id)
             {
                 s.open_note_window(id);
@@ -196,15 +212,24 @@ fn start(data: Data, start_hidden: bool, tab: i32) {
 /// Drains what the background threads queued. Runs on the UI thread.
 fn pump() {
     with_state(|s| {
+        let mut added = false;
         while let Ok(item) = s.clip_rx.try_recv() {
             if s.self_set.take().is_some_and(|(k, t)| k == item.kind && t == item.text) {
                 continue;
             }
+            if !added && s.tab == Tab::Clipboard && s.window_visible() {
+                // New entries shift the history; keep the cursor (and any edit) on the same entry.
+                s.clip_follow = s.clip_current().map(|i| (s.data.history[i].kind, s.data.history[i].text.clone()));
+            }
+            added = true;
             s.data.push_item(item.kind, item.text, item.source);
+        }
+        if added {
             s.dirty = true;
             if s.tab == Tab::Clipboard && s.window_visible() {
                 s.clip_refresh();
             }
+            s.clip_follow = None;
         }
         s.remap_poll_capture();
     });
@@ -219,7 +244,7 @@ fn pump() {
             }
             Event::Hotkey(HotkeyAction::NewNote) => {
                 with_state(|s| {
-                    s.new_note();
+                    s.new_note(String::new(), Source::default());
                     s.show(Tab::Notes);
                 });
             }
@@ -269,9 +294,20 @@ impl State {
     }
 
     fn save(&mut self) {
+        if !self.writable {
+            return;
+        }
         match self.data.save() {
-            Ok(()) => self.dirty = false,
-            Err(e) => self.set_status(format!("保存に失敗しました: {e}")),
+            Ok(()) => {
+                self.dirty = false;
+                self.save_failed = false;
+            }
+            // Retried every tick; report only the first failure so the status is not reset each second.
+            Err(e) if !self.save_failed => {
+                self.save_failed = true;
+                self.set_status(format!("保存に失敗しました: {e}"));
+            }
+            Err(_) => {}
         }
     }
 
@@ -519,7 +555,7 @@ impl State {
     }
 
     fn choose_snippet(&mut self, i: usize) {
-        let s = &mut self.data.snippets[i];
+        let Some(s) = self.data.snippets.get_mut(i) else { return };
         s.last_used = model::now();
         s.uses = s.uses.saturating_add(1);
         let source = Source::new(VELQIT, format!("スニペット「{}」", s.name));
@@ -533,14 +569,9 @@ impl State {
     /// Puts an entry on the clipboard and, if enabled, pastes it into the previous window and
     /// then moves the caret `cursor_back` characters to the left.
     fn choose_entry(&mut self, entry: ClipEntry, cursor_back: usize) {
-        if let Err(e) = clipboard::set_entry(&entry) {
-            self.set_status(format!("クリップボードに書き込めません: {e}"));
+        if !self.copy_entry(entry) {
             return;
         }
-        self.self_set = Some((entry.kind, entry.text.clone()));
-        // A reused history entry carries its own source, so its origin is kept.
-        self.data.push_item(entry.kind, entry.text, entry.source);
-        self.dirty = true;
         // Choosing always closes the window; whether it also pastes is a setting.
         self.hide();
         if self.data.settings.paste_after_select {
@@ -548,10 +579,34 @@ impl State {
         }
     }
 
-    fn new_note(&mut self) {
+    /// Puts an entry on the clipboard and at the top of the history. velqit records it itself,
+    /// with `entry.source`, so the watcher's echo is skipped. Reports failure in the status bar.
+    fn copy_entry(&mut self, entry: ClipEntry) -> bool {
+        if let Err(e) = clipboard::set_entry(&entry) {
+            self.set_status(format!("クリップボードに書き込めません: {e}"));
+            return false;
+        }
+        self.self_set = Some((entry.kind, entry.text.clone()));
+        // A reused history entry carries its own source, so its origin is kept.
+        self.data.push_item(entry.kind, entry.text, entry.source);
+        self.dirty = true;
+        true
+    }
+
+    /// Copies a note's body (from the notes tab or a note window).
+    fn copy_note(&mut self, id: u64) {
+        let Some(n) = self.data.notes.iter().find(|n| n.id == id) else { return };
+        let source = Source::new(VELQIT, format!("メモ「{}」", text::note_title(n)));
+        if self.copy_entry(ClipEntry::new(ClipKind::Text, n.body.clone(), source)) {
+            self.set_status("メモをコピーしました");
+        }
+    }
+
+    /// Adds a note and selects it. The list is re-sorted afterwards, so refer to it by id, not position.
+    fn new_note(&mut self, body: String, source: Source) {
         let id = self.data.notes.iter().map(|n| n.id).max().unwrap_or(0) + 1;
         let t = model::now();
-        self.data.notes.push(Note { id, title: String::new(), body: String::new(), created: t, updated: t, pinned: false, source: Source::default() });
+        self.data.notes.push(Note { id, title: String::new(), body, created: t, updated: t, pinned: false, source });
         self.note_sel = Some(id);
         self.dirty = true;
         if self.window.is_some() {

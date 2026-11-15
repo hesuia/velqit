@@ -63,11 +63,6 @@ fn is_excluded(source: &str) -> bool {
     !source.is_empty() && EXCLUDED.read().is_ok_and(|ex| ex.iter().any(|a| a == source))
 }
 
-enum Read {
-    Text(String),
-    Files(Vec<String>),
-}
-
 /// Retries while another process holds the clipboard open.
 fn retry<T>(mut f: impl FnMut() -> Result<T, arboard::Error>) -> Option<T> {
     for _ in 0..5 {
@@ -80,17 +75,16 @@ fn retry<T>(mut f: impl FnMut() -> Result<T, arboard::Error>) -> Option<T> {
     None
 }
 
-/// Reads the richest supported content: files, then text.
-fn read_clip(clip: &mut arboard::Clipboard) -> Option<Read> {
+/// Reads the richest supported content: files (one path per line), then text.
+fn read_clip(clip: &mut arboard::Clipboard) -> Option<(ClipKind, String)> {
     if RECORD_FILES.load(Ordering::Relaxed)
         && let Some(files) = retry(|| clip.get().file_list())
+        && !files.is_empty()
     {
         let files: Vec<String> = files.iter().map(|p| p.display().to_string()).collect();
-        if !files.is_empty() {
-            return Some(Read::Files(files));
-        }
+        return Some((ClipKind::Files, files.join("\n")));
     }
-    retry(|| clip.get_text()).map(Read::Text)
+    retry(|| clip.get_text()).map(|t| (ClipKind::Text, t))
 }
 
 pub fn spawn_watcher(tx: Sender<ClipItem>, wake: crate::platform::Waker) {
@@ -99,39 +93,29 @@ pub fn spawn_watcher(tx: Sender<ClipItem>, wake: crate::platform::Waker) {
     let idle = crate::platform::CLIPBOARD_IDLE_POLL;
     std::thread::spawn(move || {
         let mut clip = None;
-        let mut last = String::new();
+        // What was last seen, so polling an unchanged clipboard does nothing.
+        let mut last: Option<(ClipKind, String)> = None;
         loop {
             if clip.is_none() {
                 clip = arboard::Clipboard::new().ok();
             }
-            if let Some(read) = clip.as_mut().and_then(read_clip) {
-                let fingerprint = match &read {
-                    Read::Text(t) => format!("t:{t}"),
-                    Read::Files(f) => format!("f:{}", f.join("\n")),
-                };
-                if fingerprint != last {
-                    last = fingerprint;
-                    // Password managers mark secrets so that history tools skip them.
-                    let source = crate::platform::clipboard_source();
-                    if let Ok(mut s) = LAST_SOURCE.lock()
-                        && !source.app.is_empty()
-                    {
-                        s.clone_from(&source.app);
+            if let Some((kind, text)) = clip.as_mut().and_then(read_clip)
+                && last.as_ref().is_none_or(|(k, t)| *k != kind || *t != text)
+            {
+                last = Some((kind, text.clone()));
+                let source = crate::platform::clipboard_source();
+                if let Ok(mut s) = LAST_SOURCE.lock()
+                    && !source.app.is_empty()
+                {
+                    s.clone_from(&source.app);
+                }
+                // Password managers mark secrets so that history tools skip them.
+                let skip = is_paused() || crate::platform::clipboard_is_sensitive() || is_excluded(&source.app);
+                if !skip && !text.trim().is_empty() {
+                    if tx.send(ClipItem { kind, text, source }).is_err() {
+                        return;
                     }
-                    if !is_paused() && !crate::platform::clipboard_is_sensitive() && !is_excluded(&source.app) {
-                        let item = match read {
-                            Read::Text(t) if !t.trim().is_empty() => Some((ClipKind::Text, t)),
-                            Read::Files(f) => Some((ClipKind::Files, f.join("\n"))),
-                            _ => None,
-                        };
-                        if let Some((kind, text)) = item {
-                            let item = ClipItem { kind, text, source };
-                            if tx.send(item).is_err() {
-                                return;
-                            }
-                            wake();
-                        }
-                    }
+                    wake();
                 }
             }
             let _ = wake_rx.recv_timeout(idle);
