@@ -1,4 +1,5 @@
 //! Variable expansion for snippet bodies: `{date}`, `{time}`, `{datetime}`, `{clipboard}`, `{cursor}`.
+//! The time variables take an optional chrono strftime format: `{date:%Y/%m/%d}`.
 
 use chrono::NaiveDateTime;
 
@@ -10,8 +11,10 @@ pub struct Expanded {
     pub cursor_back: usize,
 }
 
-/// Replaces the variables in `body`. Unknown `{...}` is kept verbatim, and substituted text
-/// (e.g. the clipboard) is never expanded again. Only the first `{cursor}` counts; later ones vanish.
+/// Replaces the variables in `body`. Unknown `{...}`, including an invalid format such as `%Q` or
+/// `%z` (there is no time zone), is kept verbatim; an empty format (`{date:}`) means the default one.
+/// A format cannot contain `{` or `}`. Substituted text (e.g. the clipboard) is never expanded again.
+/// Only the first `{cursor}` counts; later ones vanish.
 pub fn expand(body: &str, now: NaiveDateTime, clipboard: &str) -> Expanded {
     let mut out = String::with_capacity(body.len());
     let mut cursor: Option<usize> = None;
@@ -20,26 +23,54 @@ pub fn expand(body: &str, now: NaiveDateTime, clipboard: &str) -> Expanded {
         out.push_str(&rest[..start]);
         rest = &rest[start..];
         let Some(end) = rest.find('}') else { break };
-        match &rest[1..end] {
-            "date" => out.push_str(&now.format("%Y-%m-%d").to_string()),
-            "time" => out.push_str(&now.format("%H:%M").to_string()),
-            "datetime" => out.push_str(&now.format("%Y-%m-%d %H:%M").to_string()),
-            "clipboard" => out.push_str(clipboard),
-            "cursor" => {
+        let var = &rest[1..end];
+        let (name, fmt) = var.split_once(':').map_or((var, None), |(n, f)| (n, Some(f)));
+        let done = match (name, fmt) {
+            ("clipboard", None) => {
+                out.push_str(clipboard);
+                true
+            }
+            ("cursor", None) => {
                 cursor.get_or_insert(out.len());
+                true
             }
-            _ => {
-                // Not a variable: emit just the brace so an inner `{` can still start one.
-                out.push('{');
-                rest = &rest[1..];
-                continue;
-            }
+            // A `{` in the format means an inner `{` starts the real variable (`{date:{time}`).
+            (_, f) if f.is_some_and(|f| f.contains('{')) => false,
+            _ => default_format(name).is_some_and(|d| push_time(&mut out, now, fmt.filter(|f| !f.is_empty()).unwrap_or(d))),
+        };
+        if !done {
+            // Not a variable: emit just the brace so an inner `{` can still start one.
+            out.push('{');
+            rest = &rest[1..];
+            continue;
         }
         rest = &rest[end + 1..];
     }
     out.push_str(rest);
     let cursor_back = cursor.map_or(0, |at| out[at..].chars().count());
     Expanded { text: out, cursor_back }
+}
+
+/// The format used by a time variable written without one.
+fn default_format(name: &str) -> Option<&'static str> {
+    match name {
+        "date" => Some("%Y-%m-%d"),
+        "time" => Some("%H:%M"),
+        "datetime" => Some("%Y-%m-%d %H:%M"),
+        _ => None,
+    }
+}
+
+/// Appends `now` in the strftime format `fmt`; returns false (appending nothing) if `fmt` is invalid.
+fn push_time(out: &mut String, now: NaiveDateTime, fmt: &str) -> bool {
+    use std::fmt::Write;
+    let len = out.len();
+    // Unlike `to_string`, `write!` reports an invalid format as an error instead of panicking.
+    let ok = write!(out, "{}", now.format(fmt)).is_ok();
+    if !ok {
+        out.truncate(len);
+    }
+    ok
 }
 
 #[cfg(test)]
@@ -56,6 +87,34 @@ mod tests {
         let e = expand("{date} {time} / {datetime}", t(), "");
         assert_eq!(e.text, "2026-03-09 07:05 / 2026-03-09 07:05");
         assert_eq!(e.cursor_back, 0);
+    }
+
+    #[test]
+    fn custom_formats() {
+        let e = expand("{date:%Y年%m月%d日} {time:%H時%M分} {datetime:%m/%d %H:%M}", t(), "");
+        assert_eq!(e.text, "2026年03月09日 07時05分 03/09 07:05");
+    }
+
+    #[test]
+    fn invalid_format_and_non_time_format_kept() {
+        assert_eq!(expand("{date:%Q} {date}", t(), "").text, "{date:%Q} 2026-03-09");
+        assert_eq!(expand("{date:%z}", t(), "").text, "{date:%z}");
+        assert_eq!(expand("{date:}", t(), "").text, "2026-03-09");
+        assert_eq!(expand("{date:{time}", t(), "").text, "{date:07:05");
+        assert_eq!(expand("{clipboard:x} {foo:%Y}", t(), "c").text, "{clipboard:x} {foo:%Y}");
+    }
+
+    #[test]
+    fn listed_formats_are_valid() {
+        // Every specifier shown in the snippet tab's format list (ui/snippets_tab.slint).
+        for f in [
+            "%Y", "%y", "%C", "%m", "%b", "%h", "%B", "%d", "%e", "%a", "%A", "%w", "%u", "%j", "%U", "%W", "%G", "%g", "%V", "%F", "%D", "%x", "%H", "%k",
+            "%I", "%l", "%p", "%P", "%M", "%S", "%f", "%.3f", "%.6f", "%.9f", "%R", "%T", "%X", "%r", "%c", "%n", "%t", "%%", "%-d", "%_d", "%0e",
+        ] {
+            let v = format!("{{date:{f}}}");
+            assert_ne!(expand(&v, t(), "").text, v, "{f} should expand");
+        }
+        assert_eq!(expand("{date:%c}", t(), "").text, "Mon Mar  9 07:05:00 2026");
     }
 
     #[test]

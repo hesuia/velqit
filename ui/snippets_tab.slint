@@ -83,7 +83,7 @@ export component SnippetsTab inherits HorizontalLayout {
             title: "スニペットが選ばれていません";
             body: "左の一覧から選ぶと、ここで中身を編集できます。";
         }
-        if Snip.has-detail: VerticalLayout {
+        if Snip.has-detail: detail := VerticalLayout {
             spacing: 8px;
             HorizontalLayout {
                 spacing: 8px;
@@ -110,7 +110,17 @@ export component SnippetsTab inherits HorizontalLayout {
                 vertical-stretch: 1;
                 edited => { Snip.body-edited(); }
             }
-            Dim { text: "変数: {date} 日付  {time} 時刻  {datetime} 日時  {clipboard} クリップボード  {cursor} 貼り付け後のカーソル位置"; }
+            Dim { text: "変数: {date} 日付  {time} 時刻  {datetime} 日時  {clipboard} クリップボード  {cursor} 貼り付け後のカーソル位置  （書式指定: {date:%Y/%m/%d}）"; }
+            property <bool> show-formats;
+            Dim {
+                text: detail.show-formats ? "▾ 日時の書式一覧を閉じる" : "▸ 日時の書式一覧";
+                TouchArea { mouse-cursor: pointer; clicked => { detail.show-formats = !detail.show-formats; } }
+            }
+            if detail.show-formats: Dim {
+                text: "日付: %Y 年  %y 年(下2桁)  %C 世紀  %m 月  %b/%h 月名略(Jan)  %B 月名(January)  %d 日  %e 日(空白埋め)  %a 曜日略(Mon)  %A 曜日(Monday)  %w 曜日番号(日=0)  %u 曜日番号(月=1)  %j 年内の通算日  %U/%W 年内の週番号(日曜/月曜始まり)  %G/%g/%V ISO週の年/年下2桁/週番号  %F = %Y-%m-%d  %D/%x = %m/%d/%y\n"
+                    + "時刻: %H 時(24h)  %k 時(24h・空白埋め)  %I 時(12h)  %l 時(12h・空白埋め)  %p AM/PM  %P am/pm  %M 分  %S 秒  %f ナノ秒  %.3f/%.6f/%.9f 小数点付きの秒  %R = %H:%M  %T/%X = %H:%M:%S  %r = %I:%M:%S %p\n"
+                    + "その他: %c 日時(Mon Mar  9 07:05:00 2026)  %n 改行  %t タブ  %% %  ／ %-d でゼロ埋めなし、%_d で空白埋め、%0e でゼロ埋め  ／ 月名・曜日は英語のみ、タイムゾーン(%z %Z)は使えません";
+            }
         }
     }
 }
