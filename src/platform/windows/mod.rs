@@ -22,14 +22,13 @@ use hotkey::{HOTKEY_REPLY, WANTED_HOTKEYS};
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicIsize, AtomicU32, Ordering};
 use std::time::Duration;
-use tray::{TRAY_HWND, tray_data};
 use windows::Win32::Foundation::*;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Threading::{CreateMutexW, GetCurrentThreadId};
+use windows::Win32::UI::Accessibility::SetWinEventHook;
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
-use windows::Win32::UI::Shell::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
-use windows::core::w;
+use windows::core::{Owned, w};
 
 const WM_APPLY_HOTKEYS: u32 = WM_APP + 1;
 
@@ -53,7 +52,7 @@ impl Platform {
         let _ = EVENTS.set((tx, wake));
         window::unregister_raw_input();
         let (id_tx, id_rx) = std::sync::mpsc::channel();
-        std::thread::Builder::new().name("velqit-platform".into()).spawn(move || unsafe { platform_thread(id_tx) }).expect("spawn platform thread");
+        std::thread::Builder::new().name("velqit-platform".into()).spawn(move || platform_thread(id_tx)).expect("spawn platform thread");
         let thread_id = id_rx.recv().unwrap_or(0);
         Platform { thread_id: AtomicU32::new(thread_id) }
     }
@@ -73,9 +72,8 @@ impl Platform {
         let (tx, rx) = std::sync::mpsc::channel();
         *hook::lock(&HOTKEY_REPLY) = Some(tx);
         let tid = self.thread_id.load(Ordering::Relaxed);
-        unsafe {
-            let _ = PostThreadMessageW(tid, WM_APPLY_HOTKEYS, WPARAM(0), LPARAM(0));
-        }
+        // SAFETY: the message carries no pointers.
+        let _ = unsafe { PostThreadMessageW(tid, WM_APPLY_HOTKEYS, WPARAM(0), LPARAM(0)) };
         // On timeout the hotkeys are still registered later; only their errors are not shown.
         errors.extend(rx.recv_timeout(Duration::from_millis(250)).unwrap_or_default());
         errors
@@ -84,10 +82,11 @@ impl Platform {
     /// Switches back to the window that was active before our hotkey, and sends Ctrl+V.
     pub fn paste_to_previous(&self, cursor_back: usize) {
         let prev = PREV_WINDOW.load(Ordering::Relaxed);
-        std::thread::spawn(move || unsafe {
+        std::thread::spawn(move || {
             std::thread::sleep(Duration::from_millis(120));
             if prev != 0 {
-                let _ = SetForegroundWindow(HWND(prev as _));
+                // SAFETY: takes the handle by value; a window closed meanwhile only makes it fail.
+                let _ = unsafe { SetForegroundWindow(HWND(prev as _)) };
                 std::thread::sleep(Duration::from_millis(80));
             }
             let v = b'V' as u16;
@@ -123,24 +122,19 @@ impl Platform {
 
     pub fn shutdown(&self) {
         hook::release_all();
-        unsafe {
-            let hwnd = TRAY_HWND.load(Ordering::Relaxed);
-            if hwnd != 0 {
-                let nid = tray_data(HWND(hwnd as _));
-                let _ = Shell_NotifyIconW(NIM_DELETE, &nid);
-            }
-            let _ = PostThreadMessageW(self.thread_id.load(Ordering::Relaxed), WM_QUIT, WPARAM(0), LPARAM(0));
-        }
+        tray::remove_icon();
+        // SAFETY: the message carries no pointers.
+        let _ = unsafe { PostThreadMessageW(self.thread_id.load(Ordering::Relaxed), WM_QUIT, WPARAM(0), LPARAM(0)) };
     }
 }
 
 /// Returns false if another instance is already running.
 pub fn ensure_single_instance() -> bool {
-    unsafe {
-        // Intentionally leaked: the mutex must live as long as the process.
-        let _ = CreateMutexW(None, true, w!("Local\\velqit-single-instance"));
-        GetLastError() != ERROR_ALREADY_EXISTS
-    }
+    // SAFETY: the name is a static NUL-terminated string. The handle is intentionally leaked:
+    // the mutex must live as long as the process.
+    let _ = unsafe { CreateMutexW(None, true, w!("Local\\velqit-single-instance")) };
+    // SAFETY: reads this thread's last error, set by the call above.
+    (unsafe { GetLastError() }) != ERROR_ALREADY_EXISTS
 }
 
 /// Whether the OS can start velqit at login (a registry Run key).
@@ -155,52 +149,52 @@ pub fn window_created() {
     window::unregister_raw_input();
 }
 
-unsafe fn platform_thread(id_tx: std::sync::mpsc::Sender<u32>) {
-    unsafe {
-        // Make sure the thread has a message queue before anyone posts to it.
-        let mut msg = MSG::default();
-        let _ = PeekMessageW(&mut msg, None, WM_USER, WM_USER, PM_NOREMOVE);
-        let _ = id_tx.send(GetCurrentThreadId());
+/// Body of the platform thread: installs the hooks and the tray window, then runs the message loop
+/// that serves them until `WM_QUIT`.
+fn platform_thread(id_tx: std::sync::mpsc::Sender<u32>) {
+    // Make sure the thread has a message queue before anyone posts to it.
+    let mut msg = MSG::default();
+    // SAFETY: `msg` is a valid out-pointer.
+    let _ = unsafe { PeekMessageW(&mut msg, None, WM_USER, WM_USER, PM_NOREMOVE) };
+    // SAFETY: no arguments.
+    let _ = id_tx.send(unsafe { GetCurrentThreadId() });
 
-        let module = GetModuleHandleW(None).ok().map(HINSTANCE::from);
-        let hook = SetWindowsHookExW(WH_KEYBOARD_LL, Some(hook::keyboard_hook), module, 0);
-        if hook.is_err() {
-            eprintln!("keyboard hook failed: {hook:?}");
-        }
-        let fg_hook = windows::Win32::UI::Accessibility::SetWinEventHook(
-            windows::Win32::UI::WindowsAndMessaging::EVENT_SYSTEM_FOREGROUND,
-            windows::Win32::UI::WindowsAndMessaging::EVENT_SYSTEM_FOREGROUND,
-            None,
-            Some(window::foreground_changed),
-            0,
-            0,
-            windows::Win32::UI::WindowsAndMessaging::WINEVENT_OUTOFCONTEXT,
-        );
-        let _tray = tray::create_tray();
-        let mut registered = Vec::new();
+    // SAFETY: `keyboard_hook` has the HOOKPROC signature and lives for the whole program, and the
+    // module handle is our own exe; the hook
+    // is owned here and removed once, by `Owned`, when this thread ends.
+    let _hook =
+        unsafe { SetWindowsHookExW(WH_KEYBOARD_LL, Some(hook::keyboard_hook), GetModuleHandleW(None).ok().map(HINSTANCE::from), 0).map(|h| Owned::new(h)) };
+    if let Err(e) = &_hook {
+        eprintln!("keyboard hook failed: {e}");
+    }
+    // SAFETY: `foreground_changed` has the WINEVENTPROC signature and lives for the whole program;
+    // out-of-context events are delivered through this thread's message loop. The hook is owned
+    // here and removed once, by `Owned`.
+    let _fg_hook = unsafe {
+        Owned::new(SetWinEventHook(EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND, None, Some(window::foreground_changed), 0, 0, WINEVENT_OUTOFCONTEXT))
+    };
+    let _tray = tray::create_tray();
+    let mut registered = Vec::new();
 
-        // GetMessageW returns -1 on error, which `as_bool` would treat as a message.
-        while GetMessageW(&mut msg, None, 0, 0).0 > 0 {
-            match msg.message {
-                WM_HOTKEY => {
-                    PREV_WINDOW.store(GetForegroundWindow().0 as isize, Ordering::Relaxed);
-                    let action = match msg.wParam.0 {
-                        1 => HotkeyAction::Clipboard,
-                        2 => HotkeyAction::Snippets,
-                        _ => HotkeyAction::NewNote,
-                    };
-                    emit(Event::Hotkey(action));
-                }
-                WM_APPLY_HOTKEYS => hotkey::register_hotkeys(&mut registered),
-                _ => {
-                    let _ = TranslateMessage(&msg);
-                    DispatchMessageW(&msg);
-                }
+    // GetMessageW returns -1 on error, which `as_bool` would treat as a message.
+    // SAFETY: `msg` is a valid out-pointer.
+    while unsafe { GetMessageW(&mut msg, None, 0, 0) }.0 > 0 {
+        match msg.message {
+            WM_HOTKEY => {
+                PREV_WINDOW.store(window::foreground_window().0 as isize, Ordering::Relaxed);
+                let action = match msg.wParam.0 {
+                    1 => HotkeyAction::Clipboard,
+                    2 => HotkeyAction::Snippets,
+                    _ => HotkeyAction::NewNote,
+                };
+                emit(Event::Hotkey(action));
             }
+            WM_APPLY_HOTKEYS => hotkey::register_hotkeys(&mut registered),
+            // SAFETY: `msg` was just filled in by GetMessageW.
+            _ => unsafe {
+                let _ = TranslateMessage(&msg);
+                DispatchMessageW(&msg);
+            },
         }
-        if let Ok(h) = hook {
-            let _ = UnhookWindowsHookEx(h);
-        }
-        let _ = windows::Win32::UI::Accessibility::UnhookWinEvent(fg_hook);
     }
 }

@@ -54,3 +54,7 @@ inherits = "release"
 lto = false
 codegen-units = 16
 incremental = true
+
+# Every unsafe block states why it is sound (`// SAFETY: ...`).
+[lints.clippy]
+undocumented_unsafe_blocks = "warn"

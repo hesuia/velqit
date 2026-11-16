@@ -56,5 +56,6 @@ Development happens in WSL; the Windows build is cross-compiled and run on the W
 ## Conventions
 
 - Commit messages and code comments in English; user-facing UI strings in Japanese.
+- `unsafe`: keep each block to the FFI call itself with a `// SAFETY:` comment (clippy `undocumented_unsafe_blocks` warns), keep functions safe unless callers must uphold something, and free Win32 handles through `windows::core::Owned` instead of manual close calls.
 - Develop and commit on `dev`. `main` holds releases only: merge `dev` into `main` (`git merge --no-ff dev`) when a body of work is complete or the version is bumped, then switch back to `dev`. Never commit directly to `main`.
 - Windows test needs only one velqit instance (single-instance mutex); the user may have their own copy running, so ask before killing it.

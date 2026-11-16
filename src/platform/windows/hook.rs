@@ -40,6 +40,7 @@ pub(super) fn send(actions: &[Action]) {
             Action::Temp(vk, down) => key_input(vk, down, TAG_TEMP),
         })
         .collect();
+    // SAFETY: `inputs` is a slice of initialized keyboard INPUTs and the size matches their type.
     unsafe { SendInput(&inputs, size_of::<INPUT>() as i32) };
 }
 
@@ -51,41 +52,42 @@ fn key_input(vk: u16, down: bool, tag: usize) -> INPUT {
     if keys::is_extended(vk) {
         flags |= KEYEVENTF_EXTENDEDKEY;
     }
+    // SAFETY: plain integer translation.
     let scan = unsafe { MapVirtualKeyW(vk as u32, MAPVK_VK_TO_VSC) } as u16;
     INPUT { r#type: INPUT_KEYBOARD, Anonymous: INPUT_0 { ki: KEYBDINPUT { wVk: VIRTUAL_KEY(vk), wScan: scan, dwFlags: flags, time: 0, dwExtraInfo: tag } } }
 }
 
 pub(super) unsafe extern "system" fn keyboard_hook(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
-    unsafe {
-        if code == HC_ACTION as i32 {
-            let info = &*(lparam.0 as *const KBDLLHOOKSTRUCT);
-            let vk = (info.vkCode & 0xFF) as u16;
-            let down = matches!(wparam.0 as u32, WM_KEYDOWN | WM_SYSKEYDOWN);
-            // The lock is released before injecting: SendInput may re-enter this hook.
-            let actions = match info.dwExtraInfo {
-                TAG_TEMP => None,
-                TAG_OUT => {
-                    if let Some(e) = lock(&ENGINE).as_mut() {
-                        e.observe(vk, down);
-                    }
-                    None
+    if code == HC_ACTION as i32 {
+        // SAFETY: for HC_ACTION, `lparam` points to a KBDLLHOOKSTRUCT valid for this call.
+        let info = unsafe { &*(lparam.0 as *const KBDLLHOOKSTRUCT) };
+        let vk = (info.vkCode & 0xFF) as u16;
+        let down = matches!(wparam.0 as u32, WM_KEYDOWN | WM_SYSKEYDOWN);
+        // The lock is released before injecting: SendInput may re-enter this hook.
+        let actions = match info.dwExtraInfo {
+            TAG_TEMP => None,
+            TAG_OUT => {
+                if let Some(e) = lock(&ENGINE).as_mut() {
+                    e.observe(vk, down);
                 }
-                _ => {
-                    if let Some(cap) = lock(&CAPTURE).as_mut() {
-                        cap.feed(vk, down);
-                        if let Some((_, wake)) = EVENTS.get() {
-                            wake();
-                        }
-                        return LRESULT(1);
-                    }
-                    lock(&ENGINE).as_mut().and_then(|e| e.handle(vk, down))
-                }
-            };
-            if let Some(actions) = actions {
-                send(&actions);
-                return LRESULT(1);
+                None
             }
+            _ => {
+                if let Some(cap) = lock(&CAPTURE).as_mut() {
+                    cap.feed(vk, down);
+                    if let Some((_, wake)) = EVENTS.get() {
+                        wake();
+                    }
+                    return LRESULT(1);
+                }
+                lock(&ENGINE).as_mut().and_then(|e| e.handle(vk, down))
+            }
+        };
+        if let Some(actions) = actions {
+            send(&actions);
+            return LRESULT(1);
         }
-        CallNextHookEx(None, code, wparam, lparam)
     }
+    // SAFETY: forwards the arguments this hook received unchanged.
+    unsafe { CallNextHookEx(None, code, wparam, lparam) }
 }
