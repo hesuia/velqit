@@ -52,7 +52,7 @@ pub fn setup(w: &MainWindow) {
     c.on_renderer_selected(|i| {
         with_state(|s| {
             if let Some(r) = RENDERERS.get(i as usize) {
-                s.data.settings.renderer = (*r).into();
+                s.data.local.renderer = (*r).into();
                 s.dirty = true;
                 s.settings_refresh();
             }
@@ -125,7 +125,7 @@ impl State {
         c.set_autostart(platform::autostart_enabled());
         c.set_data_dir(Data::dir().display().to_string().into());
         c.set_renderers(strings(RENDERERS.iter().map(|r| r.to_string()).collect::<Vec<_>>()));
-        c.set_renderer_index(RENDERERS.iter().position(|r| *r == st.renderer).unwrap_or(0) as i32);
-        c.set_renderer_restart(crate::ACTIVE_RENDERER.get().is_some_and(|a| *a != st.renderer));
+        c.set_renderer_index(RENDERERS.iter().position(|r| *r == self.data.local.renderer).unwrap_or(0) as i32);
+        c.set_renderer_restart(crate::ACTIVE_RENDERER.get().is_some_and(|a| *a != self.data.local.renderer));
     }
 }

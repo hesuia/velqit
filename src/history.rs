@@ -1,4 +1,4 @@
-//! Clipboard history, stored in SQLite (`history.db` next to `data.json`).
+//! Clipboard history, stored in SQLite (`history.db` next to the other data files).
 //!
 //! Every change is written immediately (no full-file rewrite), so the history can grow large.
 //! Entries are ordered by `seq`, which is bumped whenever an entry is copied again; pinned

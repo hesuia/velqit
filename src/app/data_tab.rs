@@ -14,8 +14,8 @@ pub fn setup(w: &MainWindow) {
         with_state(|s| {
             let w = s.win().clone_strong();
             let c = w.global::<DataTab>();
-            s.data.settings.auto_backup = c.get_auto_backup();
-            s.data.settings.backup_keep = c.get_backup_keep().max(1) as usize;
+            s.data.local.auto_backup = c.get_auto_backup();
+            s.data.local.backup_keep = c.get_backup_keep().max(1) as usize;
             s.dirty = true;
         });
     });
@@ -118,7 +118,7 @@ impl State {
                 file: b.path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default().into(),
             })
             .collect();
-        let (auto, keep) = (self.data.settings.auto_backup, self.data.settings.backup_keep as i32);
+        let (auto, keep) = (self.data.local.auto_backup, self.data.local.backup_keep as i32);
         let c = self.win().global::<DataTab>();
         c.set_backups(model_of(backups));
         c.set_backups_dir(Data::backups_dir().display().to_string().into());

@@ -36,7 +36,7 @@ Development happens in WSL; the Windows build is cross-compiled and run on the W
 - Keep the layout consistent: list on the left, chosen item on the right with its main action first (filled) and delete last; settings in titled `Section`s with a one-line description.
 
 **Data**
-- Settings, history, snippets and notes all live in one `data.json` (`%APPDATA%\velqit\data\`), written atomically from `model.rs`.
+- Everything lives in `%APPDATA%\velqit\data\`: `settings.json`, `snippets.json` and `notes.json` (meant to be shareable via git / chezmoi), `local.json` (machine-specific settings: `LocalSettings`), and `history.db` (SQLite, `history.rs`). `model.rs` writes each JSON file atomically and only when its content changed. Machine-specific settings go in `LocalSettings`, not `Settings`.
 
 ## Gotchas
 

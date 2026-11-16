@@ -56,7 +56,7 @@ pub struct State {
     /// The clipboard history (not part of `data`, which holds it only while it is moved in from a file).
     history: History,
     dirty: bool,
-    /// False when `data.json` could not be read at startup; saving would overwrite it.
+    /// False when a data file could not be read at startup; saving would overwrite it.
     writable: bool,
     /// The last save failed (already reported).
     save_failed: bool,
@@ -193,7 +193,7 @@ fn start(loaded: model::Loaded, startup: Option<Startup>) {
         confirm_key: 0,
         focus_token: 0,
     };
-    // History saved in data.json by earlier versions moves into the database.
+    // History kept in local.json while the database was unavailable moves into it.
     if !state.data.history.is_empty() {
         state.adopt_history(false);
     }
@@ -350,7 +350,7 @@ impl State {
     }
 
     /// Puts `data.history` (read from a file) into the database, replacing or merging with what is there.
-    /// Without a database file (in-memory fallback) it is left in `data` untouched, so data.json keeps it.
+    /// Without a database file (in-memory fallback) it is left in `data` untouched, so local.json keeps it.
     fn adopt_history(&mut self, replace: bool) {
         if !self.history.is_persistent() {
             return;
@@ -359,7 +359,7 @@ impl State {
         let entries = std::mem::take(&mut self.data.history);
         let r = if replace { self.history.replace(entries.clone(), limit) } else { self.history.merge(entries.clone(), limit) };
         if self.db(r).is_none() {
-            // Keep it in data.json rather than lose it.
+            // Keep it in local.json rather than lose it.
             self.data.history = entries;
         }
         self.dirty = true;
@@ -368,7 +368,7 @@ impl State {
     /// Writes a backup now and reports it in the status bar. Returns false if it failed.
     fn backup_now(&mut self) -> bool {
         let Some(history) = self.db(self.history.all()) else { return false };
-        match self.data.backup_to(&history, &Data::backups_dir(), self.data.settings.backup_keep) {
+        match self.data.backup_to(&history, &Data::backups_dir(), self.data.local.backup_keep) {
             Ok(p) => {
                 self.set_status(format!("バックアップしました: {}", p.display()));
                 true
@@ -382,7 +382,7 @@ impl State {
 
     /// Writes a backup when the newest one is more than a day old (and there is data worth saving).
     fn auto_backup(&mut self) {
-        if !self.data.settings.auto_backup || (self.data.is_empty() && self.history.len().is_ok_and(|n| n == 0)) {
+        if !self.data.local.auto_backup || (self.data.is_empty() && self.history.len().is_ok_and(|n| n == 0)) {
             return;
         }
         let latest = Data::list_backups(&Data::backups_dir()).first().map(|b| b.time);
@@ -664,7 +664,8 @@ impl State {
 
     fn replace_data(&mut self, d: Data) {
         self.stop_capture();
-        self.data = d;
+        // Machine-specific settings are not part of backups or exports.
+        self.data = Data { local: std::mem::take(&mut self.data.local), ..d };
         self.adopt_history(true);
         self.draft_hotkeys = self.data.settings.hotkeys.clone();
         self.draft_remaps = self.data.settings.remaps.clone();

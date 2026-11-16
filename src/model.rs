@@ -1,5 +1,10 @@
-//! Persistent data: clipboard history, snippets, notes and settings.
+//! Persistent data: snippets, notes and settings (the clipboard history is in [`crate::history`]).
+//!
+//! Each part has its own file in [`Data::dir`] so that the shareable ones can be synced between
+//! machines (git, chezmoi, ...) independently: `settings.json`, `snippets.json` and `notes.json`
+//! can be shared; `local.json` (machine-specific settings) and `history.db` cannot.
 
+use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -318,14 +323,8 @@ pub struct Settings {
     pub record_files: bool,
     /// Executable names (e.g. `keepass.exe`) whose copies are never recorded.
     pub excluded_apps: Vec<String>,
-    /// Write a backup of the data at most once a day.
-    pub auto_backup: bool,
-    /// Number of backup generations to keep.
-    pub backup_keep: usize,
     /// Hide the main window when another application gets the focus.
     pub hide_on_blur: bool,
-    /// Slint renderer, applied at startup: one of `RENDERERS`.
-    pub renderer: String,
 }
 
 /// Renderer names accepted by `Settings::renderer` (first is the default).
@@ -341,20 +340,59 @@ impl Default for Settings {
             remaps: Vec::new(),
             record_files: true,
             excluded_apps: Vec::new(),
-            auto_backup: true,
-            backup_keep: 7,
             hide_on_blur: false,
-            renderer: RENDERERS[0].into(),
         }
     }
 }
+
+/// Settings that only make sense on this machine (`local.json`), kept apart from [`Settings`] so
+/// that `settings.json` can be shared. Not part of backups or exports.
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct LocalSettings {
+    /// Slint renderer, applied at startup: one of `RENDERERS`.
+    pub renderer: String,
+    /// Write a backup of the data at most once a day.
+    pub auto_backup: bool,
+    /// Number of backup generations to keep.
+    pub backup_keep: usize,
+}
+
+impl Default for LocalSettings {
+    fn default() -> Self {
+        Self { renderer: RENDERERS[0].into(), auto_backup: true, backup_keep: 7 }
+    }
+}
+
+/// `local.json` as read: the settings plus history kept there when the history database is unavailable.
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct LocalIn {
+    #[serde(flatten)]
+    local: LocalSettings,
+    history: Vec<ClipEntry>,
+}
+
+/// `local.json` as written (see [`LocalIn`]).
+#[derive(Serialize)]
+struct LocalOut<'a> {
+    #[serde(flatten)]
+    local: &'a LocalSettings,
+    #[serde(skip_serializing_if = "<[ClipEntry]>::is_empty")]
+    history: &'a [ClipEntry],
+}
+
+const SETTINGS_FILE: &str = "settings.json";
+const LOCAL_FILE: &str = "local.json";
+const SNIPPETS_FILE: &str = "snippets.json";
+const NOTES_FILE: &str = "notes.json";
 
 /// What [`Data::load`] found.
 pub struct Loaded {
     pub data: Data,
     /// A problem the user should hear about (shown in the status bar).
     pub warning: Option<String>,
-    /// False when `data.json` exists but could not be read or moved aside, so saving would overwrite it.
+    /// False when a data file exists but could not be read or moved aside, so saving would overwrite it.
     pub writable: bool,
 }
 
@@ -375,14 +413,60 @@ fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     std::fs::rename(tmp, path)
 }
 
-#[derive(Default, Serialize, Deserialize)]
+/// Reads `dir/name`. A missing file gives the default; a broken one is moved aside first. Problems
+/// go to `warnings`, and `writable` is cleared when saving would destroy a file still there.
+fn load_part<T: DeserializeOwned + Default>(dir: &Path, name: &str, warnings: &mut Vec<String>, writable: &mut bool) -> T {
+    let path = dir.join(name);
+    let bytes = match std::fs::read(&path) {
+        Ok(b) => b,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return T::default(),
+        // The file is there but unreadable (locked, no permission, ...): saving would destroy it.
+        Err(e) => {
+            warnings.push(format!("{name} を読み込めませんでした（{e}）。上書きしないよう保存を止めています"));
+            *writable = false;
+            return T::default();
+        }
+    };
+    match serde_json::from_slice(&bytes) {
+        Ok(v) => v,
+        Err(e) => {
+            let broken = dir.join(format!("{}-broken-{}.json", name.trim_end_matches(".json"), stamp(now())));
+            match std::fs::rename(&path, &broken) {
+                Ok(()) => warnings.push(format!("{name} が壊れていたため {} に退避し、空の状態で開始しました（{e}）", broken.display())),
+                Err(re) => {
+                    warnings.push(format!("{name} が壊れていて退避もできませんでした（{e} / {re}）。上書きしないよう保存を止めています"));
+                    *writable = false;
+                }
+            }
+            T::default()
+        }
+    }
+}
+
+/// Writes `value` as pretty JSON to `dir/name`, unless the file already holds exactly that: an
+/// unchanged file keeps its timestamp, which keeps git / chezmoi quiet.
+fn write_part(dir: &Path, name: &str, value: &impl Serialize) -> std::io::Result<()> {
+    let mut bytes = serde_json::to_vec_pretty(value)?;
+    bytes.push(b'\n');
+    let path = dir.join(name);
+    if std::fs::read(&path).is_ok_and(|old| old == bytes) {
+        return Ok(());
+    }
+    write_atomic(&path, &bytes)
+}
+
+/// Everything velqit keeps outside the history database. Deserializing it reads the combined
+/// format of backups and exports (see [`Data::to_json`]).
+#[derive(Default, Deserialize)]
 #[serde(default)]
 pub struct Data {
     pub settings: Settings,
-    /// Clipboard history as found in a file (old `data.json`, backups, exports). The running app
-    /// keeps the history in [`crate::history::History`]; this is moved there at startup and on
-    /// import, and is empty otherwise, so `data.json` no longer carries it.
-    #[serde(skip_serializing_if = "Vec::is_empty")]
+    /// Machine-specific settings; never taken from a backup or export.
+    #[serde(skip)]
+    pub local: LocalSettings,
+    /// Clipboard history as found in a file (backups, exports). The running app keeps the history
+    /// in [`crate::history::History`]; this is moved there at startup and on import, and is empty
+    /// otherwise (it stays here, saved in `local.json`, only when the database is unavailable).
     pub history: Vec<ClipEntry>,
     pub snippets: Vec<Snippet>,
     pub notes: Vec<Note>,
@@ -393,29 +477,20 @@ impl Data {
         directories::ProjectDirs::from("", "", "velqit").map(|d| d.data_dir().to_path_buf()).unwrap_or_else(|| PathBuf::from("."))
     }
 
-    fn path() -> PathBuf {
-        Self::dir().join("data.json")
+    /// Reads the data files. Missing files give defaults; broken ones are moved aside first.
+    pub fn load() -> Loaded {
+        Self::load_from(&Self::dir())
     }
 
-    /// Reads `data.json`. A missing file gives empty data; a broken one is moved aside first.
-    pub fn load() -> Loaded {
-        let path = Self::path();
-        let fresh = |warning: String, writable| Loaded { data: Data::default(), warning: Some(warning), writable };
-        match std::fs::read(&path) {
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Loaded { data: Data::default(), warning: None, writable: true },
-            // The file is there but unreadable (locked, no permission, ...): saving would destroy it.
-            Err(e) => fresh(format!("data.json を読み込めませんでした（{e}）。上書きしないよう保存を止めています"), false),
-            Ok(bytes) => match Self::parse(&bytes) {
-                Ok(data) => Loaded { data, warning: None, writable: true },
-                Err(e) => {
-                    let broken = Self::dir().join(format!("data-broken-{}.json", stamp(now())));
-                    match std::fs::rename(&path, &broken) {
-                        Ok(()) => fresh(format!("data.json が壊れていたため {} に退避し、空の状態で開始しました（{e}）", broken.display()), true),
-                        Err(re) => fresh(format!("data.json が壊れていて退避もできませんでした（{e} / {re}）。上書きしないよう保存を止めています"), false),
-                    }
-                }
-            },
-        }
+    fn load_from(dir: &Path) -> Loaded {
+        let (mut warnings, mut writable) = (Vec::new(), true);
+        let settings = load_part(dir, SETTINGS_FILE, &mut warnings, &mut writable);
+        let LocalIn { local, history } = load_part(dir, LOCAL_FILE, &mut warnings, &mut writable);
+        let snippets = load_part(dir, SNIPPETS_FILE, &mut warnings, &mut writable);
+        let notes = load_part(dir, NOTES_FILE, &mut warnings, &mut writable);
+        let mut data = Data { settings, local, history, snippets, notes };
+        data.normalize();
+        Loaded { data, warning: (!warnings.is_empty()).then(|| warnings.join(" / ")), writable }
     }
 
     /// Parses saved data. Rejects JSON that has none of the known sections, so that importing an
@@ -440,8 +515,16 @@ impl Data {
         }
     }
 
+    /// Writes each data file that changed.
     pub fn save(&self) -> std::io::Result<()> {
-        write_atomic(&Self::path(), &serde_json::to_vec_pretty(self)?)
+        self.save_to(&Self::dir())
+    }
+
+    fn save_to(&self, dir: &Path) -> std::io::Result<()> {
+        write_part(dir, SETTINGS_FILE, &self.settings)?;
+        write_part(dir, LOCAL_FILE, &LocalOut { local: &self.local, history: &self.history })?;
+        write_part(dir, SNIPPETS_FILE, &self.snippets)?;
+        write_part(dir, NOTES_FILE, &self.notes)
     }
 
     pub fn backups_dir() -> PathBuf {
@@ -624,6 +707,33 @@ pub fn ago_from(t: u64, now: u64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn save_splits_files_and_loads_back() {
+        let dir = std::env::temp_dir().join(format!("velqit-test-{}-{}", std::process::id(), now()));
+        let mut d = Data::default();
+        d.settings.hide_on_blur = true;
+        d.local.renderer = "femtovg".into();
+        d.snippets.push(Snippet { name: "s".into(), body: "b".into(), ..Default::default() });
+        d.notes.push(Note { id: 1, title: "t".into(), body: String::new(), created: 0, updated: 0, pinned: false, source: Source::default() });
+        d.save_to(&dir).unwrap();
+        let settings = std::fs::read_to_string(dir.join(SETTINGS_FILE)).unwrap();
+        assert!(!settings.contains("renderer"), "machine-specific settings stay out of settings.json");
+        assert!(!std::fs::read_to_string(dir.join(LOCAL_FILE)).unwrap().contains("history"));
+        let modified = |f| std::fs::metadata(dir.join(f)).unwrap().modified().unwrap();
+        let before = modified(NOTES_FILE);
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        d.save_to(&dir).unwrap();
+        assert_eq!(modified(NOTES_FILE), before, "an unchanged file is not rewritten");
+
+        std::fs::write(dir.join(NOTES_FILE), "<<<<<<< conflict").unwrap();
+        let l = Data::load_from(&dir);
+        assert!(l.writable && l.warning.is_some_and(|w| w.contains(NOTES_FILE)));
+        assert!(l.data.settings.hide_on_blur && l.data.local.renderer == "femtovg");
+        assert_eq!(l.data.snippets.len(), 1);
+        assert!(l.data.notes.is_empty() && !dir.join(NOTES_FILE).exists(), "a broken file is moved aside");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 
     #[test]
     fn edit_keeps_original_and_reverts() {
