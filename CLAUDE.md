@@ -1,6 +1,6 @@
 # CLAUDE.md
 
-velqit: clipboard history, snippets, notes and key remapping in one tray app (Rust + Slint, software renderer). Windows is the primary target; Linux has the GUI, data features and key remapping (`platform/linux/remap.rs`: evdev grab + uinput, needs `input` group access); hotkeys, tray, paste and autostart are still stubs in `platform/linux/mod.rs`.
+velqit: clipboard history, snippets, notes and key remapping in one tray app (Rust + Slint, software renderer). Windows is the primary target; Linux has the GUI, data features, key remapping (`platform/linux/remap.rs`: evdev grab + uinput, needs `input` group access), single instance (`instance.rs`: running `velqit` again opens the window, `velqit --action clipboard|snippets|new-note` can be bound to a desktop shortcut), XDG autostart and window drag; hotkeys, tray and paste are still stubs in `platform/linux/mod.rs`.
 
 ## Commands
 

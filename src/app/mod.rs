@@ -415,7 +415,12 @@ impl State {
         shell.on_toggle_clip_pause(|| {
             with_state(|s| s.set_clip_paused(!s.clip_paused));
         });
-        shell.on_drag_window(platform::begin_window_drag);
+        let weak = w.as_weak();
+        shell.on_drag_window(move |hit| {
+            if let Some(w) = weak.upgrade() {
+                platform::begin_window_drag(w.window(), hit);
+            }
+        });
         shell.on_escape(|| {
             with_state(State::escape);
         });

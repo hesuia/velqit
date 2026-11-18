@@ -1,8 +1,14 @@
-//! Linux backend. So far only key remapping is implemented (`remap.rs`: evdev grab +
-//! uinput); hotkeys, tray, paste, autostart and window tracking are stubs. Put further
-//! Linux-specific code in this directory.
+//! Linux backend. Implemented: key remapping (`remap.rs`: evdev grab + uinput), single
+//! instance with launch requests (`instance.rs`), autostart (`autostart.rs`) and window drag.
+//! Hotkeys, tray, paste and window tracking are stubs. Put further Linux-specific code in
+//! this directory.
 
+mod autostart;
+mod instance;
 mod remap;
+
+pub use autostart::{autostart_enabled, set_autostart};
+pub use instance::ensure_single_instance;
 
 use super::{Event, Waker};
 use crate::model::{Settings, Source};
@@ -13,7 +19,8 @@ pub struct Platform {
 }
 
 impl Platform {
-    pub fn start(_wake: Waker, _tx: Sender<Event>) -> Self {
+    pub fn start(wake: Waker, tx: Sender<Event>) -> Self {
+        instance::serve(tx, wake);
         Platform { remap: remap::Remapper::new() }
     }
 
@@ -56,25 +63,34 @@ pub fn clipboard_source() -> Source {
     Source::default()
 }
 
-pub const AUTOSTART_SUPPORTED: bool = false;
+pub const AUTOSTART_SUPPORTED: bool = true;
 
 /// Nothing reports clipboard changes here yet, so the watcher polls.
 pub const CLIPBOARD_IDLE_POLL: std::time::Duration = std::time::Duration::from_millis(400);
 
 pub fn window_created() {}
 
-pub fn begin_window_drag(_hit: i32) {}
-
-pub fn ensure_single_instance() -> bool {
-    true
-}
-
-pub fn autostart_enabled() -> bool {
-    false
-}
-
-pub fn set_autostart(_enable: bool) -> Result<(), String> {
-    Err("このOSでは未対応です".into())
+/// Starts a compositor-driven move or resize of `window`. `hit` is a Win32 hit-test code
+/// (see `ui/common.slint`): 2 = caption (move), 10..=17 = the resize edges and corners.
+pub fn begin_window_drag(window: &slint::Window, hit: i32) {
+    use slint::winit_030::WinitWindowAccessor;
+    use slint::winit_030::winit::window::ResizeDirection as D;
+    let dir = match hit {
+        2 => None,
+        10 => Some(D::West),
+        11 => Some(D::East),
+        12 => Some(D::North),
+        13 => Some(D::NorthWest),
+        14 => Some(D::NorthEast),
+        15 => Some(D::South),
+        16 => Some(D::SouthWest),
+        17 => Some(D::SouthEast),
+        _ => return,
+    };
+    window.with_winit_window(|w| match dir {
+        None => w.drag_window(),
+        Some(d) => w.drag_resize_window(d),
+    });
 }
 
 /// `Some(true)` when the foreground window belongs to this process; the stub never knows.

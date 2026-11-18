@@ -46,6 +46,10 @@ const PAIRS: &[(u16, u16)] = &[
     (0xBD, 12), (0xDE, 13), (0xDC, 124), (0xC0, 26), (0xDB, 27), (0xBB, 39), (0xBA, 40),
     (0xDD, 43), (0xBC, 51), (0xBE, 52), (0xBF, 53), (0xE2, 89),
     (0xAD, 113), (0xAE, 114), (0xAF, 115), (0xB0, 163), (0xB1, 165), (0xB3, 164),
+    // The engine's mask key (unassigned VK 0xE8), tapped so releasing a lone Alt/Super that
+    // was used as a remap modifier does not open a menu or the overview. KEY_UNKNOWN has no
+    // keysym, so the tap only breaks the "pressed alone" state.
+    (0xE8, 240),
 ];
 
 struct Maps {
@@ -374,6 +378,11 @@ mod tests {
                 assert_eq!(to_vk(code), Some(k.vk), "{}", k.name);
             }
         }
+    }
+
+    #[test]
+    fn mask_key_is_emitted() {
+        assert_eq!(to_code(0xE8), Some(240));
     }
 
     #[test]

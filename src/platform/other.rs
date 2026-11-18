@@ -47,7 +47,7 @@ pub const CLIPBOARD_IDLE_POLL: std::time::Duration = std::time::Duration::from_m
 
 pub fn window_created() {}
 
-pub fn begin_window_drag(_hit: i32) {}
+pub fn begin_window_drag(_window: &slint::Window, _hit: i32) {}
 
 pub fn ensure_single_instance() -> bool {
     true

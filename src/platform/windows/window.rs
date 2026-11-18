@@ -49,9 +49,10 @@ fn centered_in(area: RECT, w: i32, h: i32) -> (i32, i32) {
     (area.left + ((area.right - area.left) - w) / 2, area.top + ((area.bottom - area.top) - h) / 2)
 }
 
-/// Starts a native move/resize drag of the foreground window (ours, since the user just clicked it).
-/// `hit` is a Win32 hit-test code: 2 = caption (move), 10..=17 = the resize edges and corners.
-pub fn begin_window_drag(hit: i32) {
+/// Starts a native move/resize drag of the foreground window (ours, since the user just clicked it;
+/// `_window` is only needed by other backends). `hit` is a Win32 hit-test code: 2 = caption (move),
+/// 10..=17 = the resize edges and corners.
+pub fn begin_window_drag(_window: &slint::Window, hit: i32) {
     let hwnd = foreground_window();
     // Focus may have moved since the click; never start a drag on another application's window.
     if !is_own(hwnd) {
