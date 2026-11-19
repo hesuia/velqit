@@ -7,7 +7,10 @@
 //! Key codes in the engine are Windows virtual-key codes; [`maps`] translates them to evdev
 //! codes. The table assumes a Japanese (JIS) keyboard layout, matching the key names.
 
+use super::Notify;
+use super::hotkey::{Filter, Hotkey};
 use crate::model::RemapRule;
+use crate::platform::{Event, HotkeyAction};
 use crate::remap::{Action, Capture, Engine};
 use evdev::{AttributeSet, Device, EventType, InputEvent, KeyCode, uinput::VirtualDevice};
 use std::os::fd::AsRawFd;
@@ -126,12 +129,35 @@ fn process(engine: &mut Engine, held: &mut [bool; CODE_COUNT], code: u16, value:
 struct Output {
     dev: VirtualDevice,
     held: [bool; CODE_COUNT],
+    /// Everything emitted passes through here, which catches and swallows the hotkeys.
+    filter: Filter,
+}
+
+impl Output {
+    /// Emits `events`, minus the hotkeys among them, which are returned instead.
+    fn send(&mut self, hotkeys: &[Hotkey], events: Emit) -> Vec<HotkeyAction> {
+        let mut fired = Vec::new();
+        let mut out = Vec::with_capacity(events.len());
+        for (c, v) in events {
+            let (pass, action) = self.filter.feed(hotkeys, c, to_vk(c), v);
+            if pass {
+                out.push(InputEvent::new(EventType::KEY.0, c, v));
+            }
+            fired.extend(action);
+        }
+        if !out.is_empty() {
+            let _ = self.dev.emit(&out);
+        }
+        fired
+    }
 }
 
 struct Shared {
     engine: Mutex<Engine>,
     capture: Mutex<Option<Capture>>,
     has_rules: AtomicBool,
+    hotkeys: Mutex<Vec<Hotkey>>,
+    notify: Notify,
 }
 
 struct Running {
@@ -154,7 +180,8 @@ impl Running {
     }
 }
 
-/// Emits engine actions on the virtual keyboard (outside the normal event path).
+/// Emits engine actions on the virtual keyboard (outside the normal event path). These are
+/// releases, so no hotkeys are matched, but the filter still sees them.
 fn emit_actions(out: &mut Output, actions: Vec<Action>) {
     let mut events = Vec::new();
     for a in actions {
@@ -163,12 +190,10 @@ fn emit_actions(out: &mut Output, actions: Vec<Action>) {
             if matches!(a, Action::Out(..)) {
                 out.held[c as usize] = down;
             }
-            events.push(InputEvent::new(EventType::KEY.0, c, down as i32));
+            events.push((c, down as i32));
         }
     }
-    if !events.is_empty() {
-        let _ = out.dev.emit(&events);
-    }
+    out.send(&[], events);
 }
 
 /// Locks, ignoring poisoning: the guarded state stays usable after a panicked worker.
@@ -182,13 +207,16 @@ pub struct Remapper {
 }
 
 impl Remapper {
-    pub fn new() -> Self {
-        let shared = Shared { engine: Mutex::new(Engine::new()), capture: Mutex::new(None), has_rules: AtomicBool::new(false) };
+    pub fn new(notify: Notify) -> Self {
+        let shared =
+            Shared { engine: Mutex::new(Engine::new()), capture: Mutex::new(None), has_rules: AtomicBool::new(false), hotkeys: Mutex::new(Vec::new()), notify };
         Remapper { shared: Arc::new(shared), running: Mutex::new(None) }
     }
 
-    /// Installs the rules and (re)starts or stops the keyboard grab; returns error messages.
-    pub fn apply(&self, rules: &[RemapRule]) -> Vec<String> {
+    /// Installs the rules and hotkeys and (re)starts or stops the keyboard grab; returns error
+    /// messages.
+    pub fn apply(&self, rules: &[RemapRule], hotkeys: Vec<Hotkey>) -> Vec<String> {
+        *lock(&self.shared.hotkeys) = hotkeys;
         let mut engine = lock(&self.shared.engine);
         let mut errors = engine.set_rules(rules);
         // Only valid rules count: an invalid one alone must not grab the keyboards.
@@ -238,11 +266,12 @@ impl Remapper {
         }
     }
 
-    /// Grabs the keyboards while there is something to do (rules or a capture), releases
-    /// them otherwise so a plain session never depends on us.
+    /// Grabs the keyboards while there is something to do (rules, hotkeys or a capture),
+    /// releases them otherwise. The default settings have hotkeys, so a default setup grabs;
+    /// clearing all hotkeys and rules leaves the keyboards alone.
     fn reconcile(&self) -> Result<(), String> {
         let mut running = lock(&self.running);
-        let want = self.shared.has_rules.load(Ordering::Relaxed) || lock(&self.shared.capture).is_some();
+        let want = self.shared.has_rules.load(Ordering::Relaxed) || !lock(&self.shared.hotkeys).is_empty() || lock(&self.shared.capture).is_some();
         // Rules and capture state are read live by the workers, so only start or stop.
         match (want, running.is_some()) {
             (true, false) => *running = Some(start(&self.shared)?),
@@ -272,7 +301,7 @@ fn start(shared: &Arc<Shared>) -> Result<Running, String> {
         .and_then(|b| b.name(VIRTUAL_NAME).with_keys(&keys))
         .and_then(|b| b.build())
         .map_err(|e| format!("仮想キーボードを作成できません ({e}): {PERMISSION_HINT}"))?;
-    let out = Arc::new(Mutex::new(Output { dev, held: [false; CODE_COUNT] }));
+    let out = Arc::new(Mutex::new(Output { dev, held: [false; CODE_COUNT], filter: Filter::new(CODE_COUNT) }));
 
     let stop_flag = Arc::new(AtomicBool::new(false));
     let running = |threads| Running { stop: stop_flag.clone(), threads, shared: shared.clone(), out: out.clone() };
@@ -327,24 +356,30 @@ fn run_device(mut dev: Device, shared: &Shared, out: &Mutex<Output>, stop: &Atom
 }
 
 fn handle_key(shared: &Shared, out: &Mutex<Output>, code: u16, value: i32) {
-    let mut out = lock(out);
-    let emit = {
-        if let Some(cap) = lock(&shared.capture).as_mut() {
-            // Recording a combination for the editor: swallow every key.
-            if let (Some(vk), true) = (to_vk(code), value != 2) {
-                cap.feed(vk, value != 0);
+    let fired = {
+        let mut out = lock(out);
+        let emit = {
+            if let Some(cap) = lock(&shared.capture).as_mut() {
+                // Recording a combination for the editor: swallow every key.
+                if let (Some(vk), true) = (to_vk(code), value != 2) {
+                    cap.feed(vk, value != 0);
+                }
+                return;
             }
+            let mut engine = lock(&shared.engine);
+            let Output { held, .. } = &mut *out;
+            process(&mut engine, held, code, value)
+        };
+        if emit.is_empty() {
             return;
         }
-        let mut engine = lock(&shared.engine);
-        let Output { held, .. } = &mut *out;
-        process(&mut engine, held, code, value)
+        let hotkeys = lock(&shared.hotkeys);
+        out.send(&hotkeys, emit)
     };
-    if emit.is_empty() {
-        return;
+    // Outside the locks: the UI side may call back into the remapper.
+    for action in fired {
+        (shared.notify)(Event::Hotkey(action));
     }
-    let events: Vec<InputEvent> = emit.into_iter().map(|(c, v)| InputEvent::new(EventType::KEY.0, c, v)).collect();
-    let _ = out.dev.emit(&events);
 }
 
 #[cfg(test)]

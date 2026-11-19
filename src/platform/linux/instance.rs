@@ -4,8 +4,8 @@
 //! opened: run `velqit` again, or bind `velqit --action clipboard|snippets|new-note` to a
 //! shortcut in the desktop environment.
 
-use super::super::{Event, HotkeyAction, Waker};
-use crossbeam_channel::Sender;
+use super::Notify;
+use crate::platform::{Event, HotkeyAction};
 use std::io::{Read, Write};
 use std::os::linux::net::SocketAddrExt;
 use std::os::unix::net::{SocketAddr, UnixListener, UnixStream};
@@ -60,15 +60,10 @@ pub fn ensure_single_instance() -> bool {
 }
 
 /// Emits the startup request and serves later launches on a background thread.
-pub fn serve(tx: Sender<Event>, wake: Waker) {
+pub fn serve(notify: Notify) {
     let Some((listener, first)) = PENDING.lock().unwrap_or_else(|e| e.into_inner()).take() else { return };
-    let emit = move |ev| {
-        if tx.send(ev).is_ok() {
-            wake();
-        }
-    };
     if let Some(ev) = first {
-        emit(ev);
+        notify(ev);
     }
     let _ = std::thread::Builder::new().name("velqit-instance".into()).spawn(move || {
         for mut stream in listener.incoming().flatten() {
@@ -77,7 +72,7 @@ pub fn serve(tx: Sender<Event>, wake: Waker) {
             // Requests are a few bytes; the cap keeps a misbehaving client from growing the buffer.
             let _ = (&mut stream).take(64).read_to_end(&mut buf);
             if let Some(ev) = to_event(&String::from_utf8_lossy(&buf)) {
-                emit(ev);
+                notify(ev);
             }
         }
     });

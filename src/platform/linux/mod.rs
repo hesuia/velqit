@@ -1,38 +1,61 @@
-//! Linux backend. Implemented: key remapping (`remap.rs`: evdev grab + uinput), single
-//! instance with launch requests (`instance.rs`), autostart (`autostart.rs`) and window drag.
-//! Hotkeys, tray, paste and window tracking are stubs. Put further Linux-specific code in
-//! this directory.
+//! Linux backend. Implemented: key remapping and hotkeys (`remap.rs` / `hotkey.rs`: evdev grab +
+//! uinput), tray (`tray.rs`: StatusNotifierItem), single instance with launch requests
+//! (`instance.rs`), autostart (`autostart.rs`) and window drag. Paste and window tracking are
+//! stubs. Put further Linux-specific code in this directory.
 
 mod autostart;
+mod hotkey;
 mod instance;
 mod remap;
+mod tray;
 
 pub use autostart::{autostart_enabled, set_autostart};
 pub use instance::ensure_single_instance;
 
-use super::{Event, Waker};
+use super::{Event, HotkeyAction, Waker};
 use crate::model::{Settings, Source};
 use crossbeam_channel::Sender;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+/// Queues an event for the UI thread and wakes it; callable from any thread.
+type Notify = Arc<dyn Fn(Event) + Send + Sync>;
 
 pub struct Platform {
     remap: remap::Remapper,
+    tray: Option<tray::Tray>,
+    /// Mirrors the engine's pause state for the tray menu.
+    remap_paused: Arc<AtomicBool>,
 }
 
 impl Platform {
     pub fn start(wake: Waker, tx: Sender<Event>) -> Self {
-        instance::serve(tx, wake);
-        Platform { remap: remap::Remapper::new() }
+        let notify: Notify = Arc::new(move |ev| {
+            if tx.send(ev).is_ok() {
+                wake();
+            }
+        });
+        instance::serve(notify.clone());
+        let remap_paused = Arc::new(AtomicBool::new(false));
+        let tray = tray::Tray::spawn(notify.clone(), remap_paused.clone());
+        Platform { remap: remap::Remapper::new(notify), tray, remap_paused }
     }
 
     /// Applies hotkeys and remaps; returns human-readable errors.
     pub fn apply(&self, settings: &Settings) -> Vec<String> {
-        let mut errors = self.remap.apply(&settings.remaps);
-        errors.push("このOSではホットキーは未対応です".into());
+        let hk = &settings.hotkeys;
+        let (hotkeys, mut errors) =
+            hotkey::parse(&[(HotkeyAction::Clipboard, &hk.clipboard), (HotkeyAction::Snippets, &hk.snippets), (HotkeyAction::NewNote, &hk.new_note)]);
+        errors.extend(self.remap.apply(&settings.remaps, hotkeys));
         errors
     }
 
     pub fn set_remap_paused(&self, paused: bool) {
         self.remap.set_paused(paused);
+        self.remap_paused.store(paused, Ordering::Relaxed);
+        if let Some(t) = &self.tray {
+            t.refresh();
+        }
     }
 
     pub fn paste_to_previous(&self, _cursor_back: usize) {}
@@ -51,6 +74,9 @@ impl Platform {
 
     pub fn shutdown(&self) {
         self.remap.shutdown();
+        if let Some(t) = &self.tray {
+            t.shutdown();
+        }
     }
 }
 

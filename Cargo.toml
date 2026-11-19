@@ -33,9 +33,11 @@ windows = { version = "0.62", features = [
 ] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
-# Key remapping: grab keyboards via evdev, re-emit through uinput.
+# Key remapping and hotkeys: grab keyboards via evdev, re-emit through uinput.
 evdev = "0.13"
 libc = "0.2"
+# Tray icon (StatusNotifierItem over D-Bus); async-io is lighter than the default tokio.
+ksni = { version = "0.3.7", default-features = false, features = ["async-io", "blocking"] }
 
 [build-dependencies]
 slint-build = "1.18.1"
