@@ -143,7 +143,9 @@ pub const AUTOSTART_SUPPORTED: bool = true;
 
 /// How long the clipboard watcher sleeps between polls when nothing wakes it: the platform thread
 /// reports every change (`WM_CLIPBOARDUPDATE`), so polling is only a safety net.
-pub const CLIPBOARD_IDLE_POLL: std::time::Duration = std::time::Duration::from_millis(5000);
+pub fn clipboard_idle_poll() -> std::time::Duration {
+    std::time::Duration::from_millis(5000)
+}
 
 /// Call after creating or showing a window: winit may register raw input once more.
 pub fn window_created() {

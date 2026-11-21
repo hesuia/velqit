@@ -45,7 +45,9 @@ pub fn clipboard_source() -> Source {
 pub const AUTOSTART_SUPPORTED: bool = false;
 
 /// Nothing reports clipboard changes here yet, so the watcher polls.
-pub const CLIPBOARD_IDLE_POLL: std::time::Duration = std::time::Duration::from_millis(400);
+pub fn clipboard_idle_poll() -> std::time::Duration {
+    std::time::Duration::from_millis(400)
+}
 
 pub fn window_created() {}
 

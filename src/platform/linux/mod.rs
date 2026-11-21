@@ -97,8 +97,11 @@ pub fn clipboard_source() -> Source {
 
 pub const AUTOSTART_SUPPORTED: bool = true;
 
-/// Nothing reports clipboard changes here yet, so the watcher polls.
-pub const CLIPBOARD_IDLE_POLL: std::time::Duration = std::time::Duration::from_millis(400);
+/// How long the clipboard watcher sleeps when nothing wakes it. X11 reports every change (XFixes),
+/// so polling is only a safety net there; elsewhere it is the only way to notice a change.
+pub fn clipboard_idle_poll() -> std::time::Duration {
+    std::time::Duration::from_millis(if x11::clipboard_events() { 5000 } else { 400 })
+}
 
 pub fn window_created() {}
 

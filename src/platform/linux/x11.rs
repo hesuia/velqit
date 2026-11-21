@@ -9,11 +9,13 @@
 use super::Notify;
 use crate::model::Source;
 use crate::platform::Event;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 use x11rb::connection::Connection;
 use x11rb::protocol::Event as XEvent;
 use x11rb::protocol::randr::ConnectionExt as _;
+use x11rb::protocol::xfixes::{ConnectionExt as _, SelectionEventMask};
 use x11rb::protocol::xproto::{
     Atom, AtomEnum, ChangeWindowAttributesAux, ClientMessageEvent, ConnectionExt as _, EventMask, KEY_PRESS_EVENT, KEY_RELEASE_EVENT, Window,
 };
@@ -96,6 +98,8 @@ struct X11 {
     own_pid: u32,
     /// Whether the XTest extension (fake key events) is there.
     xtest: bool,
+    /// Whether XFixes reports clipboard owner changes to the tracker.
+    clipboard_events: AtomicBool,
     /// The last active window that was not ours: where a paste goes.
     prev: Mutex<Option<Window>>,
 }
@@ -114,7 +118,7 @@ impl X11 {
         let root = conn.setup().roots.get(screen).ok_or("no screen")?.root;
         let atoms = atoms::Atoms::new(&conn)?.reply()?;
         let xtest = conn.xtest_get_version(2, 2).ok().and_then(|c| c.reply().ok()).is_some();
-        Ok(X11 { conn, root, atoms, own_pid: std::process::id(), xtest, prev: Mutex::new(None) })
+        Ok(X11 { conn, root, atoms, own_pid: std::process::id(), xtest, clipboard_events: AtomicBool::new(false), prev: Mutex::new(None) })
     }
 
     /// Follows `_NET_ACTIVE_WINDOW` on a thread of its own.
@@ -125,12 +129,28 @@ impl X11 {
         if !selected || self.conn.flush().is_err() {
             return;
         }
+        // A new clipboard owner means new content: wake the clipboard watcher at once instead of
+        // having it poll. The request is checked, as XFixes may be missing.
+        let xfixes = self.conn.xfixes_query_version(5, 0).ok().and_then(|c| c.reply().ok()).is_some();
+        let events = xfixes
+            && self
+                .conn
+                .xfixes_select_selection_input(self.root, self.atoms.CLIPBOARD, SelectionEventMask::SET_SELECTION_OWNER)
+                .is_ok_and(|c| c.check().is_ok());
+        self.clipboard_events.store(events, Ordering::Relaxed);
         if let Some(w) = self.active().filter(|&w| !self.is_own(w)) {
             *lock(&self.prev) = Some(w);
         }
         let _ = std::thread::Builder::new().name("velqit-x11".into()).spawn(move || {
             while let Ok(event) = self.conn.wait_for_event() {
-                let XEvent::PropertyNotify(e) = event else { continue };
+                let e = match event {
+                    XEvent::PropertyNotify(e) => e,
+                    XEvent::XfixesSelectionNotify(e) if e.selection == self.atoms.CLIPBOARD => {
+                        crate::clipboard::notify();
+                        continue;
+                    }
+                    _ => continue,
+                };
                 if e.atom != self.atoms._NET_ACTIVE_WINDOW {
                     continue;
                 }
@@ -291,6 +311,11 @@ pub fn paste(cursor_back: usize) {
             x.tap(&vec![left; cursor_back], None);
         }
     });
+}
+
+/// Whether clipboard changes are reported (so the watcher does not have to poll quickly).
+pub fn clipboard_events() -> bool {
+    get().is_some_and(|x| x.clipboard_events.load(Ordering::Relaxed))
 }
 
 pub fn foreground_is_own() -> Option<bool> {
