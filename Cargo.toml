@@ -6,13 +6,15 @@ edition = "2024"
 [dependencies]
 # Renderers are chosen at startup (Settings.renderer, see main.rs). Software (CPU drawing, ~10MB resident) is the default;
 # femtovg (OpenGL) is compiled in as an option. Run scripts/apply-slint-patch.sh once after cloning.
-slint = { version = "1.18.1", default-features = false, features = ["std", "compat-1-2", "backend-winit", "renderer-software", "renderer-femtovg"] }
+# unstable-winit-030: winit window access (Linux window drag); may change between slint minor versions.
+slint = { version = "1.18.1", default-features = false, features = ["std", "compat-1-2", "backend-winit", "renderer-software", "renderer-femtovg", "unstable-winit-030"] }
 arboard = "3.7"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 directories = "6"
 crossbeam-channel = "0.5"
-chrono = { version = "0.4.45", default-features = false, features = ["clock"] }
+chrono = { version = "0.4.45", default-features = false, features = ["alloc", "clock"] }
+rusqlite = { version = "0.40", features = ["bundled"] }
 
 [target.'cfg(windows)'.dependencies]
 windows = { version = "0.62", features = [
@@ -31,9 +33,13 @@ windows = { version = "0.62", features = [
 ] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
-# Key remapping: grab keyboards via evdev, re-emit through uinput.
+# Key remapping and hotkeys: grab keyboards via evdev, re-emit through uinput.
 evdev = "0.13"
 libc = "0.2"
+# Tray icon (StatusNotifierItem over D-Bus); async-io is lighter than the default tokio.
+ksni = { version = "0.3.7", default-features = false, features = ["async-io", "blocking"] }
+# X11 sessions: foreground tracking, paste (XTest), raising/centering; pure Rust, no libxcb needed.
+x11rb = { version = "0.13", features = ["randr", "xfixes", "xtest"] }
 
 [build-dependencies]
 slint-build = "1.18.1"
@@ -53,3 +59,7 @@ inherits = "release"
 lto = false
 codegen-units = 16
 incremental = true
+
+# Every unsafe block states why it is sound (`// SAFETY: ...`).
+[lints.clippy]
+undocumented_unsafe_blocks = "warn"

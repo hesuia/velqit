@@ -4,6 +4,7 @@ mod app;
 mod clipboard;
 mod content;
 mod format;
+mod history;
 mod keys;
 mod model;
 mod platform;
@@ -25,7 +26,7 @@ fn main() {
     let start = (tab.is_some() || open_note).then(|| app::Startup { tab: tab.unwrap_or(0), open_note });
     let loaded = model::Data::load();
     // Debug aid: `--renderer NAME` overrides the saved setting for this run.
-    let renderer = value("--renderer").unwrap_or_else(|| loaded.data.settings.renderer.clone());
+    let renderer = value("--renderer").unwrap_or_else(|| loaded.data.local.renderer.clone());
     ACTIVE_RENDERER.set(select_renderer(&renderer)).ok();
     app::run(loaded, start);
 }

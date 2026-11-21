@@ -1,6 +1,6 @@
 # CLAUDE.md
 
-velqit: clipboard history, snippets, notes and key remapping in one tray app (Rust + Slint, software renderer). Windows is the primary target; Linux has the GUI, data features and key remapping (`platform/linux/remap.rs`: evdev grab + uinput, needs `input` group access); hotkeys, tray, paste and autostart are still stubs in `platform/linux/mod.rs`.
+velqit: clipboard history, snippets, notes and key remapping in one tray app (Rust + Slint, software renderer). Windows is the primary target; Linux has the GUI, data features, key remapping and hotkeys (`platform/linux/remap.rs` / `hotkey.rs`: evdev grab + uinput, needs `input` group access; hotkeys are matched on the remapped output stream, so any configured hotkey keeps the keyboards grabbed), a StatusNotifierItem tray (`tray.rs`, `ksni`), single instance (`instance.rs`: running `velqit` again opens the window, `velqit --action clipboard|snippets|new-note` can be bound to a desktop shortcut), XDG autostart and window drag, and in X11 sessions (`x11.rs`, `x11rb`; chosen at run time like winit does) paste via XTest, foreground tracking, raise/center and the clipboard source app. Under Wayland those X11 parts are stubs (no paste, no foreground tracking).
 
 ## Commands
 
@@ -17,9 +17,9 @@ Development happens in WSL; the Windows build is cross-compiled and run on the W
 ## Architecture
 
 **Platform layer** (`src/platform/`)
-- `mod.rs` defines `Event`, `HotkeyAction` and `Waker`, and re-exports an explicit list of items from the active backend (`windows/`, `linux/` or `other.rs`). Both backends must provide exactly those items, including the `AUTOSTART_SUPPORTED` / `CLIPBOARD_IDLE_POLL` constants; app code never uses `cfg!(windows)`.
+- `mod.rs` defines `Event`, `HotkeyAction` and `Waker`, and re-exports an explicit list of items from the active backend (`windows/`, `linux/` or `other.rs`). Both backends must provide exactly those items, including the `AUTOSTART_SUPPORTED` constant and `clipboard_idle_poll()`; app code never uses `cfg!(windows)`.
 - `windows/` owns one thread (`mod.rs`) with the low-level keyboard hook (`hook.rs`), `RegisterHotKey` (`hotkey.rs`) and the tray window (`tray.rs`). `window.rs` (drag, raise, foreground tracking, raw-input fix), `clipboard_owner.rs` and `autostart.rs` hold the rest.
-- `linux/` is the Linux backend (remap via evdev/uinput implemented, the rest stubs; keep all Linux-specific code here). `other.rs` is the all-stub fallback for any other OS.
+- `linux/` is the Linux backend (remap + hotkeys via evdev/uinput, tray, single instance, autostart, and X11-only paste / window tracking in `x11.rs`; keep all Linux-specific code here). `other.rs` is the all-stub fallback for any other OS.
 - `src/remap.rs` is the OS-independent remap engine (pure state machine, unit-tested). Platform code only feeds it key events and sends back the returned `Action`s. Add remap behavior and tests here, not in the backend.
 - `src/keys.rs` key names use Windows virtual-key codes; other backends must translate.
 
@@ -36,7 +36,7 @@ Development happens in WSL; the Windows build is cross-compiled and run on the W
 - Keep the layout consistent: list on the left, chosen item on the right with its main action first (filled) and delete last; settings in titled `Section`s with a one-line description.
 
 **Data**
-- Settings, history, snippets and notes all live in one `data.json` (`%APPDATA%\velqit\data\`), written atomically from `model.rs`.
+- Everything lives in `%APPDATA%\velqit\data\`: `settings.json`, `snippets.json` and `notes.json` (meant to be shareable via git / chezmoi), `local.json` (machine-specific settings: `LocalSettings`), and `history.db` (SQLite, `history.rs`). `model.rs` writes each JSON file atomically and only when its content changed. Machine-specific settings go in `LocalSettings`, not `Settings`.
 
 ## Gotchas
 
@@ -49,8 +49,6 @@ Development happens in WSL; the Windows build is cross-compiled and run on the W
 
 ## Delegation (keep the main context small)
 
-The main session runs on Sonnet with Opus as advisor (`.claude/settings.json`). The subagents in `.claude/agents/` run on Haiku; delegating to them is standing instruction, no need to ask:
-
 - Codebase searches go to subagents, not the main session: `search` for "where / how does X work" exploration, `grep` for every definition and call site of a symbol. Only Read a file directly when you are about to edit it and already know where.
 - Tests and checks go to `audit`: after editing Rust code (or anything that can affect tests/clippy), run `cargo fmt` yourself, then `audit` (`cargo test`, `cargo clippy` on both targets, diff review) before committing. Skip `audit` when the change cannot affect them, e.g. only `.slint` / docs / scripts changed and the Windows build already compiled. It runs in the working tree (no worktree) and only reports, so don't edit files while it runs. Don't run `cargo test` / `cargo clippy` in the main session.
 - Exceptions: `cargo fmt`, `cargo build` for `/windows-test`, and quick one-off commands whose output you need in full.
@@ -58,5 +56,6 @@ The main session runs on Sonnet with Opus as advisor (`.claude/settings.json`). 
 ## Conventions
 
 - Commit messages and code comments in English; user-facing UI strings in Japanese.
+- `unsafe`: keep each block to the FFI call itself with a `// SAFETY:` comment (clippy `undocumented_unsafe_blocks` warns), keep functions safe unless callers must uphold something, and free Win32 handles through `windows::core::Owned` instead of manual close calls.
 - Develop and commit on `dev`. `main` holds releases only: merge `dev` into `main` (`git merge --no-ff dev`) when a body of work is complete or the version is bumped, then switch back to `dev`. Never commit directly to `main`.
 - Windows test needs only one velqit instance (single-instance mutex); the user may have their own copy running, so ask before killing it.

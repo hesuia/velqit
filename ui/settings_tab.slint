@@ -9,7 +9,7 @@ export global SettingsTab {
     in-out property <bool> paste-after-select;
     in-out property <bool> record-files;
     in-out property <bool> hide-on-blur;
-    in-out property <int> history-limit: 300;
+    in-out property <int> history-limit: 0;
     in-out property <int> note-expire-days;
     in property <[string]> excluded;
     in-out property <string> excl-input;
@@ -95,8 +95,8 @@ export component SettingsTabView inherits ScrollView {
                 HorizontalLayout {
                     spacing: 8px;
                     Text { text: "最大件数"; vertical-alignment: center; }
-                    SpinBox { width: 150px; minimum: 10; maximum: 10000; value <=> SettingsTab.history-limit; edited => { SettingsTab.changed(); } }
-                    Dim { text: "件　超えた分は古い順に削除（ピン留めは残る）"; vertical-alignment: center; }
+                    SpinBox { width: 150px; minimum: 0; maximum: 1000000; value <=> SettingsTab.history-limit; edited => { SettingsTab.changed(); } }
+                    Dim { text: "件　0 で無制限。超えた分は古い順に削除（ピン留めは残る）"; vertical-alignment: center; }
                 }
             }
             Section {

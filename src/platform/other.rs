@@ -20,7 +20,9 @@ impl Platform {
 
     pub fn paste_to_previous(&self, _cursor_back: usize) {}
 
-    pub fn start_capture(&self) {}
+    pub fn start_capture(&self) -> Result<(), String> {
+        Ok(())
+    }
 
     pub fn cancel_capture(&self) {}
 
@@ -43,11 +45,13 @@ pub fn clipboard_source() -> Source {
 pub const AUTOSTART_SUPPORTED: bool = false;
 
 /// Nothing reports clipboard changes here yet, so the watcher polls.
-pub const CLIPBOARD_IDLE_POLL: std::time::Duration = std::time::Duration::from_millis(400);
+pub fn clipboard_idle_poll() -> std::time::Duration {
+    std::time::Duration::from_millis(400)
+}
 
 pub fn window_created() {}
 
-pub fn begin_window_drag(_hit: i32) {}
+pub fn begin_window_drag(_window: &slint::Window, _hit: i32) {}
 
 pub fn ensure_single_instance() -> bool {
     true

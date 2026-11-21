@@ -14,7 +14,7 @@ Rules:
 ## Repo questions
 
 - Search `src/`, `ui/`, `build.rs`, `Cargo.toml`, `patches/`, `scripts/`. Skip `target/` and `vendor/`.
-- Orientation: `src/remap.rs` (remap engine), `src/platform/{windows,linux}/` and `other.rs` (OS backends), `src/keys.rs`, `src/app/` (`mod.rs` state/event pump, one `*_tab.rs` per tab), `src/model.rs` (data.json), `ui/*.slint` (one `*_tab.slint` per tab, globals `Clip`, `Snip`, `Notes`, `Remap`, `DataTab`, `SettingsTab`, `Shell`). Slint names are kebab-case, Rust names snake_case: search both spellings.
+- Orientation: `src/remap.rs` (remap engine), `src/platform/{windows,linux}/` and `other.rs` (OS backends), `src/keys.rs`, `src/app/` (`mod.rs` state/event pump, one `*_tab.rs` per tab), `src/model.rs` (settings/snippets/notes JSON files), `src/history.rs` (history.db), `ui/*.slint` (one `*_tab.slint` per tab, globals `Clip`, `Snip`, `Notes`, `Remap`, `DataTab`, `SettingsTab`, `Shell`). Slint names are kebab-case, Rust names snake_case: search both spellings.
 
 ## Dependency questions
 

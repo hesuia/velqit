@@ -18,7 +18,7 @@ use self::other as backend;
 // The contract every backend must fulfil. Listing it explicitly (instead of a glob) means a missing
 // or renamed item fails to compile on that target, and backend internals do not leak out.
 pub use backend::{
-    AUTOSTART_SUPPORTED, CLIPBOARD_IDLE_POLL, Platform, autostart_enabled, begin_window_drag, clipboard_is_sensitive, clipboard_source, ensure_single_instance,
+    AUTOSTART_SUPPORTED, Platform, autostart_enabled, begin_window_drag, clipboard_idle_poll, clipboard_is_sensitive, clipboard_source, ensure_single_instance,
     foreground_is_own, initial_window_origin, raise_main_window, set_autostart, window_created,
 };
 

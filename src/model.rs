@@ -1,5 +1,10 @@
-//! Persistent data: clipboard history, snippets, notes and settings.
+//! Persistent data: snippets, notes and settings (the clipboard history is in [`crate::history`]).
+//!
+//! Each part has its own file in [`Data::dir`] so that the shareable ones can be synced between
+//! machines (git, chezmoi, ...) independently: `settings.json`, `snippets.json` and `notes.json`
+//! can be shared; `local.json` (machine-specific settings) and `history.db` cannot.
 
+use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -58,6 +63,9 @@ fn one() -> u32 {
 
 #[derive(Clone, Serialize, Deserialize)]
 pub struct ClipEntry {
+    /// Row id in the history database (0 for an entry that is not stored there).
+    #[serde(skip)]
+    pub id: i64,
     pub text: String,
     /// Last time this was copied (or chosen in velqit).
     pub time: u64,
@@ -84,7 +92,7 @@ pub struct ClipEntry {
 impl ClipEntry {
     pub fn new(kind: ClipKind, text: String, source: Source) -> Self {
         let t = now();
-        Self { text, time: t, pinned: false, kind, created: t, count: 1, source, edited: None, original: None }
+        Self { id: 0, text, time: t, pinned: false, kind, created: t, count: 1, source, edited: None, original: None }
     }
 
     /// Replaces the text, remembering what was originally copied.
@@ -253,6 +261,26 @@ impl ClipFilter {
         }
     }
 
+    /// The part of the query SQL can check, to narrow what [`matcher`](Self::matcher) has to look at.
+    pub fn sql(&self, now: u64) -> crate::history::Query {
+        let p = crate::search::Parsed::new(&self.query);
+        let chars = p.text.chars().count();
+        let indexed = chars == 0 || chars >= crate::history::FTS_MIN_CHARS;
+        crate::history::Query {
+            kind: match p.ty {
+                Some(TypeSel::Kind(k)) => Some(k),
+                Some(TypeSel::Content(_)) => Some(ClipKind::Text),
+                None => None,
+            },
+            app: p.app,
+            since: p.period.since(now),
+            pinned: p.pinned,
+            edited: p.edited,
+            exact: indexed && !matches!(p.ty, Some(TypeSel::Content(_))),
+            text: if indexed { p.text } else { String::new() },
+        }
+    }
+
     #[cfg(test)]
     pub fn matches(&self, e: &ClipEntry, now: u64) -> bool {
         self.matcher(now)(e)
@@ -283,6 +311,7 @@ impl Default for Hotkeys {
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
+    /// Unpinned history entries kept (0 = no limit).
     pub history_limit: usize,
     /// Paste into the previously focused window after choosing an item.
     pub paste_after_select: bool,
@@ -294,14 +323,8 @@ pub struct Settings {
     pub record_files: bool,
     /// Executable names (e.g. `keepass.exe`) whose copies are never recorded.
     pub excluded_apps: Vec<String>,
-    /// Write a backup of the data at most once a day.
-    pub auto_backup: bool,
-    /// Number of backup generations to keep.
-    pub backup_keep: usize,
     /// Hide the main window when another application gets the focus.
     pub hide_on_blur: bool,
-    /// Slint renderer, applied at startup: one of `RENDERERS`.
-    pub renderer: String,
 }
 
 /// Renderer names accepted by `Settings::renderer` (first is the default).
@@ -310,27 +333,66 @@ pub const RENDERERS: [&str; 2] = ["software", "femtovg"];
 impl Default for Settings {
     fn default() -> Self {
         Self {
-            history_limit: 300,
+            history_limit: 0,
             paste_after_select: true,
             note_expire_days: 0,
             hotkeys: Hotkeys::default(),
             remaps: Vec::new(),
             record_files: true,
             excluded_apps: Vec::new(),
-            auto_backup: true,
-            backup_keep: 7,
             hide_on_blur: false,
-            renderer: RENDERERS[0].into(),
         }
     }
 }
+
+/// Settings that only make sense on this machine (`local.json`), kept apart from [`Settings`] so
+/// that `settings.json` can be shared. Not part of backups or exports.
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct LocalSettings {
+    /// Slint renderer, applied at startup: one of `RENDERERS`.
+    pub renderer: String,
+    /// Write a backup of the data at most once a day.
+    pub auto_backup: bool,
+    /// Number of backup generations to keep.
+    pub backup_keep: usize,
+}
+
+impl Default for LocalSettings {
+    fn default() -> Self {
+        Self { renderer: RENDERERS[0].into(), auto_backup: true, backup_keep: 7 }
+    }
+}
+
+/// `local.json` as read: the settings plus history kept there when the history database is unavailable.
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct LocalIn {
+    #[serde(flatten)]
+    local: LocalSettings,
+    history: Vec<ClipEntry>,
+}
+
+/// `local.json` as written (see [`LocalIn`]).
+#[derive(Serialize)]
+struct LocalOut<'a> {
+    #[serde(flatten)]
+    local: &'a LocalSettings,
+    #[serde(skip_serializing_if = "<[ClipEntry]>::is_empty")]
+    history: &'a [ClipEntry],
+}
+
+const SETTINGS_FILE: &str = "settings.json";
+const LOCAL_FILE: &str = "local.json";
+const SNIPPETS_FILE: &str = "snippets.json";
+const NOTES_FILE: &str = "notes.json";
 
 /// What [`Data::load`] found.
 pub struct Loaded {
     pub data: Data,
     /// A problem the user should hear about (shown in the status bar).
     pub warning: Option<String>,
-    /// False when `data.json` exists but could not be read or moved aside, so saving would overwrite it.
+    /// False when a data file exists but could not be read or moved aside, so saving would overwrite it.
     pub writable: bool,
 }
 
@@ -351,10 +413,60 @@ fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     std::fs::rename(tmp, path)
 }
 
-#[derive(Default, Serialize, Deserialize)]
+/// Reads `dir/name`. A missing file gives the default; a broken one is moved aside first. Problems
+/// go to `warnings`, and `writable` is cleared when saving would destroy a file still there.
+fn load_part<T: DeserializeOwned + Default>(dir: &Path, name: &str, warnings: &mut Vec<String>, writable: &mut bool) -> T {
+    let path = dir.join(name);
+    let bytes = match std::fs::read(&path) {
+        Ok(b) => b,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return T::default(),
+        // The file is there but unreadable (locked, no permission, ...): saving would destroy it.
+        Err(e) => {
+            warnings.push(format!("{name} を読み込めませんでした（{e}）。上書きしないよう保存を止めています"));
+            *writable = false;
+            return T::default();
+        }
+    };
+    match serde_json::from_slice(&bytes) {
+        Ok(v) => v,
+        Err(e) => {
+            let broken = dir.join(format!("{}-broken-{}.json", name.trim_end_matches(".json"), stamp(now())));
+            match std::fs::rename(&path, &broken) {
+                Ok(()) => warnings.push(format!("{name} が壊れていたため {} に退避し、空の状態で開始しました（{e}）", broken.display())),
+                Err(re) => {
+                    warnings.push(format!("{name} が壊れていて退避もできませんでした（{e} / {re}）。上書きしないよう保存を止めています"));
+                    *writable = false;
+                }
+            }
+            T::default()
+        }
+    }
+}
+
+/// Writes `value` as pretty JSON to `dir/name`, unless the file already holds exactly that: an
+/// unchanged file keeps its timestamp, which keeps git / chezmoi quiet.
+fn write_part(dir: &Path, name: &str, value: &impl Serialize) -> std::io::Result<()> {
+    let mut bytes = serde_json::to_vec_pretty(value)?;
+    bytes.push(b'\n');
+    let path = dir.join(name);
+    if std::fs::read(&path).is_ok_and(|old| old == bytes) {
+        return Ok(());
+    }
+    write_atomic(&path, &bytes)
+}
+
+/// Everything velqit keeps outside the history database. Deserializing it reads the combined
+/// format of backups and exports (see [`Data::to_json`]).
+#[derive(Default, Deserialize)]
 #[serde(default)]
 pub struct Data {
     pub settings: Settings,
+    /// Machine-specific settings; never taken from a backup or export.
+    #[serde(skip)]
+    pub local: LocalSettings,
+    /// Clipboard history as found in a file (backups, exports). The running app keeps the history
+    /// in [`crate::history::History`]; this is moved there at startup and on import, and is empty
+    /// otherwise (it stays here, saved in `local.json`, only when the database is unavailable).
     pub history: Vec<ClipEntry>,
     pub snippets: Vec<Snippet>,
     pub notes: Vec<Note>,
@@ -365,29 +477,20 @@ impl Data {
         directories::ProjectDirs::from("", "", "velqit").map(|d| d.data_dir().to_path_buf()).unwrap_or_else(|| PathBuf::from("."))
     }
 
-    fn path() -> PathBuf {
-        Self::dir().join("data.json")
+    /// Reads the data files. Missing files give defaults; broken ones are moved aside first.
+    pub fn load() -> Loaded {
+        Self::load_from(&Self::dir())
     }
 
-    /// Reads `data.json`. A missing file gives empty data; a broken one is moved aside first.
-    pub fn load() -> Loaded {
-        let path = Self::path();
-        let fresh = |warning: String, writable| Loaded { data: Data::default(), warning: Some(warning), writable };
-        match std::fs::read(&path) {
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Loaded { data: Data::default(), warning: None, writable: true },
-            // The file is there but unreadable (locked, no permission, ...): saving would destroy it.
-            Err(e) => fresh(format!("data.json を読み込めませんでした（{e}）。上書きしないよう保存を止めています"), false),
-            Ok(bytes) => match Self::parse(&bytes) {
-                Ok(data) => Loaded { data, warning: None, writable: true },
-                Err(e) => {
-                    let broken = Self::dir().join(format!("data-broken-{}.json", stamp(now())));
-                    match std::fs::rename(&path, &broken) {
-                        Ok(()) => fresh(format!("data.json が壊れていたため {} に退避し、空の状態で開始しました（{e}）", broken.display()), true),
-                        Err(re) => fresh(format!("data.json が壊れていて退避もできませんでした（{e} / {re}）。上書きしないよう保存を止めています"), false),
-                    }
-                }
-            },
-        }
+    fn load_from(dir: &Path) -> Loaded {
+        let (mut warnings, mut writable) = (Vec::new(), true);
+        let settings = load_part(dir, SETTINGS_FILE, &mut warnings, &mut writable);
+        let LocalIn { local, history } = load_part(dir, LOCAL_FILE, &mut warnings, &mut writable);
+        let snippets = load_part(dir, SNIPPETS_FILE, &mut warnings, &mut writable);
+        let notes = load_part(dir, NOTES_FILE, &mut warnings, &mut writable);
+        let mut data = Data { settings, local, history, snippets, notes };
+        data.normalize();
+        Loaded { data, warning: (!warnings.is_empty()).then(|| warnings.join(" / ")), writable }
     }
 
     /// Parses saved data. Rejects JSON that has none of the known sections, so that importing an
@@ -412,8 +515,16 @@ impl Data {
         }
     }
 
+    /// Writes each data file that changed.
     pub fn save(&self) -> std::io::Result<()> {
-        write_atomic(&Self::path(), &serde_json::to_vec_pretty(self)?)
+        self.save_to(&Self::dir())
+    }
+
+    fn save_to(&self, dir: &Path) -> std::io::Result<()> {
+        write_part(dir, SETTINGS_FILE, &self.settings)?;
+        write_part(dir, LOCAL_FILE, &LocalOut { local: &self.local, history: &self.history })?;
+        write_part(dir, SNIPPETS_FILE, &self.snippets)?;
+        write_part(dir, NOTES_FILE, &self.notes)
     }
 
     pub fn backups_dir() -> PathBuf {
@@ -424,34 +535,9 @@ impl Data {
         Self::dir().join("export")
     }
 
-    /// Adds clipboard text to the top of the history, moving it if it already exists.
-    #[cfg_attr(not(test), allow(dead_code))]
-    pub fn push_clip(&mut self, text: String) {
-        self.push_item(ClipKind::Text, text, Source::default());
-    }
-
-    /// Adds an entry to the top of the history, moving an identical one if it already exists.
-    ///
-    /// A known external source replaces the stored one (the latest copy wins); velqit's own
-    /// reuse of an entry keeps where it originally came from.
-    pub fn push_item(&mut self, kind: ClipKind, text: String, source: Source) {
-        let same = |e: &ClipEntry| e.kind == kind && e.text == text;
-        if let Some(pos) = self.history.iter().position(same) {
-            let mut e = self.history.remove(pos);
-            e.time = now();
-            e.count = e.count.saturating_add(1);
-            if !source.app.is_empty() && (source.app != VELQIT || e.source.is_empty()) {
-                e.source = source;
-            }
-            self.history.insert(0, e);
-        } else {
-            self.history.insert(0, ClipEntry::new(kind, text, source));
-        }
-        self.trim_history();
-    }
-
+    /// No snippets, notes or remaps (the history is checked separately).
     pub fn is_empty(&self) -> bool {
-        self.history.is_empty() && self.snippets.is_empty() && self.notes.is_empty() && self.settings.remaps.is_empty()
+        self.snippets.is_empty() && self.notes.is_empty() && self.settings.remaps.is_empty()
     }
 
     pub fn load_file(path: &Path) -> Result<Data, String> {
@@ -459,15 +545,9 @@ impl Data {
         Self::parse(&bytes).map_err(|e| format!("読み込めない形式です: {e}"))
     }
 
-    /// Adds items from `other` that are not present yet. Settings are left alone.
+    /// Adds snippets and notes from `other` that are not present yet. Settings are left alone;
+    /// the caller merges `other.history` into the history database.
     pub fn merge(&mut self, other: Data) {
-        for e in other.history {
-            if !self.history.iter().any(|x| x.kind == e.kind && x.text == e.text) {
-                self.history.push(e);
-            }
-        }
-        self.history.sort_by_key(|e| std::cmp::Reverse(e.time));
-        self.trim_history();
         for s in other.snippets {
             if !self.snippets.iter().any(|x| x.name == s.name && x.body == s.body) {
                 self.snippets.push(s);
@@ -481,8 +561,20 @@ impl Data {
         }
     }
 
-    /// Writes snippets, notes and pinned text history as Markdown.
-    pub fn to_markdown(&self) -> String {
+    /// Everything as JSON, with `history` (from the database) in place of `self.history`.
+    pub fn to_json(&self, history: &[ClipEntry]) -> serde_json::Result<Vec<u8>> {
+        #[derive(Serialize)]
+        struct Full<'a> {
+            settings: &'a Settings,
+            history: &'a [ClipEntry],
+            snippets: &'a [Snippet],
+            notes: &'a [Note],
+        }
+        serde_json::to_vec_pretty(&Full { settings: &self.settings, history, snippets: &self.snippets, notes: &self.notes })
+    }
+
+    /// Writes snippets, notes and pinned text `history` as Markdown.
+    pub fn to_markdown(&self, history: &[ClipEntry]) -> String {
         let mut out = String::from("# velqit export\n");
         out.push_str("\n## スニペット\n");
         for s in &self.snippets {
@@ -494,7 +586,7 @@ impl Data {
             out.push_str(&format!("\n### {title}\n\n{}\n", n.body.trim_end()));
         }
         out.push_str("\n## ピン留めしたクリップボード履歴\n");
-        for e in self.history.iter().filter(|e| e.pinned && e.kind == ClipKind::Text) {
+        for e in history.iter().filter(|e| e.pinned && e.kind == ClipKind::Text) {
             let mut meta = format!("{} / {}", datetime(e.created), e.source.describe());
             if let Some(t) = e.edited {
                 meta.push_str(&format!(" / 編集 {}", datetime(t)));
@@ -504,10 +596,10 @@ impl Data {
         out
     }
 
-    /// Writes a timestamped copy of the data into `dir` and prunes old generations.
-    pub fn backup_to(&self, dir: &Path, keep: usize) -> std::io::Result<PathBuf> {
+    /// Writes a timestamped copy of the data (with `history`) into `dir` and prunes old generations.
+    pub fn backup_to(&self, history: &[ClipEntry], dir: &Path, keep: usize) -> std::io::Result<PathBuf> {
         let path = dir.join(format!("data-{}.json", stamp(now())));
-        write_atomic(&path, &serde_json::to_vec_pretty(self)?)?;
+        write_atomic(&path, &self.to_json(history)?)?;
         let backups = Self::list_backups(dir);
         for old in backups.iter().skip(keep.max(1)) {
             let _ = std::fs::remove_file(&old.path);
@@ -532,18 +624,6 @@ impl Data {
             .collect();
         v.sort_by(|a, b| b.path.cmp(&a.path));
         v
-    }
-
-    pub fn trim_history(&mut self) {
-        let limit = self.settings.history_limit.max(1);
-        let mut unpinned = 0;
-        self.history.retain(|e| {
-            if e.pinned {
-                return true;
-            }
-            unpinned += 1;
-            unpinned <= limit
-        });
     }
 
     /// Removes expired notes. Returns true if anything was removed.
@@ -574,18 +654,7 @@ fn fence(text: &str) -> String {
 
 /// `YYYYMMDD-HHMMSS` in UTC.
 pub fn stamp(t: u64) -> String {
-    let (days, rem) = ((t / 86400) as i64, t % 86400);
-    // Civil date from days since 1970-01-01 (H. Hinnant's algorithm).
-    let z = days + 719468;
-    let era = z.div_euclid(146097);
-    let doe = z.rem_euclid(146097);
-    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let d = doy - (153 * mp + 2) / 5 + 1;
-    let m = if mp < 10 { mp + 3 } else { mp - 9 };
-    let y = yoe + era * 400 + i64::from(m <= 2);
-    format!("{y:04}{m:02}{d:02}-{:02}{:02}{:02}", rem / 3600, rem % 3600 / 60, rem % 60)
+    chrono::DateTime::from_timestamp(t as i64, 0).unwrap_or_default().format("%Y%m%d-%H%M%S").to_string()
 }
 
 /// Local `YYYY-MM-DD HH:MM`, or "不明" for 0.
@@ -628,44 +697,31 @@ pub fn ago_from(t: u64, now: u64) -> String {
 mod tests {
     use super::*;
 
-    fn data_with_limit(limit: usize) -> Data {
+    #[test]
+    fn save_splits_files_and_loads_back() {
+        let dir = std::env::temp_dir().join(format!("velqit-test-{}-{}", std::process::id(), now()));
         let mut d = Data::default();
-        d.settings.history_limit = limit;
-        d
-    }
+        d.settings.hide_on_blur = true;
+        d.local.renderer = "femtovg".into();
+        d.snippets.push(Snippet { name: "s".into(), body: "b".into(), ..Default::default() });
+        d.notes.push(Note { id: 1, title: "t".into(), body: String::new(), created: 0, updated: 0, pinned: false, source: Source::default() });
+        d.save_to(&dir).unwrap();
+        let settings = std::fs::read_to_string(dir.join(SETTINGS_FILE)).unwrap();
+        assert!(!settings.contains("renderer"), "machine-specific settings stay out of settings.json");
+        assert!(!std::fs::read_to_string(dir.join(LOCAL_FILE)).unwrap().contains("history"));
+        let modified = |f| std::fs::metadata(dir.join(f)).unwrap().modified().unwrap();
+        let before = modified(NOTES_FILE);
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        d.save_to(&dir).unwrap();
+        assert_eq!(modified(NOTES_FILE), before, "an unchanged file is not rewritten");
 
-    #[test]
-    fn duplicate_moves_to_top() {
-        let mut d = data_with_limit(10);
-        d.push_clip("a".into());
-        d.push_clip("b".into());
-        d.push_clip("a".into());
-        let texts: Vec<_> = d.history.iter().map(|e| e.text.as_str()).collect();
-        assert_eq!(texts, ["a", "b"]);
-    }
-
-    #[test]
-    fn same_text_different_kind_is_distinct() {
-        let mut d = data_with_limit(10);
-        d.push_clip("x".into());
-        d.push_item(ClipKind::Files, "x".into(), Source::default());
-        assert_eq!(d.history.len(), 2);
-    }
-
-    #[test]
-    fn repeat_copy_counts_and_tracks_source() {
-        let mut d = data_with_limit(10);
-        d.push_item(ClipKind::Text, "a".into(), Source::new("notepad.exe", "メモ帳"));
-        d.history[0].created = 100;
-        d.push_item(ClipKind::Text, "a".into(), Source::new(VELQIT, "履歴から"));
-        assert_eq!(d.history[0].count, 2);
-        assert_eq!(d.history[0].created, 100, "first copy time is kept");
-        assert_eq!(d.history[0].source.app, "notepad.exe", "velqit reuse keeps the origin");
-        d.push_item(ClipKind::Text, "a".into(), Source::new("chrome.exe", "page"));
-        assert_eq!(d.history[0].source.app, "chrome.exe", "a new external copy wins");
-        d.push_item(ClipKind::Text, "a".into(), Source::default());
-        assert_eq!(d.history[0].source.app, "chrome.exe", "unknown source keeps the old one");
-        assert_eq!(d.history[0].count, 4);
+        std::fs::write(dir.join(NOTES_FILE), "<<<<<<< conflict").unwrap();
+        let l = Data::load_from(&dir);
+        assert!(l.writable && l.warning.is_some_and(|w| w.contains(NOTES_FILE)));
+        assert!(l.data.settings.hide_on_blur && l.data.local.renderer == "femtovg");
+        assert_eq!(l.data.snippets.len(), 1);
+        assert!(l.data.notes.is_empty() && !dir.join(NOTES_FILE).exists(), "a broken file is moved aside");
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
@@ -692,7 +748,7 @@ mod tests {
         b.time = t - 10 * 86400;
         b.pinned = true;
         let f = |f: ClipFilter| [&a, &b].iter().map(|e| f.matches(e, t)).collect::<Vec<_>>();
-        let q = |q: &str| ClipFilter { query: q.into(), ..Default::default() };
+        let q = |q: &str| ClipFilter { query: q.into() };
         assert_eq!(f(ClipFilter::default()), [true, true]);
         assert_eq!(f(q("docs")), [true, false]);
         assert_eq!(f(q("type:file")), [false, true]);
@@ -729,18 +785,6 @@ mod tests {
     }
 
     #[test]
-    fn limit_keeps_pinned() {
-        let mut d = data_with_limit(2);
-        d.push_clip("old".into());
-        d.history[0].pinned = true;
-        for t in ["1", "2", "3"] {
-            d.push_clip(t.into());
-        }
-        let texts: Vec<_> = d.history.iter().map(|e| e.text.as_str()).collect();
-        assert_eq!(texts, ["3", "2", "old"]);
-    }
-
-    #[test]
     fn notes_expire_unless_pinned() {
         let mut d = Data::default();
         d.settings.note_expire_days = 1;
@@ -758,15 +802,11 @@ mod tests {
         let mut a = Data::default();
         let snip = |n: &str, b: &str| Snippet::new(n.into(), b.into(), Source::default());
         a.snippets.push(snip("s", "b"));
-        a.push_clip("x".into());
         let mut b = Data::default();
         b.snippets.push(snip("s", "b"));
         b.snippets.push(snip("t", "c"));
-        b.push_clip("x".into());
-        b.push_clip("y".into());
         a.merge(b);
         assert_eq!(a.snippets.len(), 2);
-        assert_eq!(a.history.len(), 2);
     }
 
     #[test]
@@ -788,7 +828,7 @@ mod tests {
         for n in ["data-20260101-000000.json", "data-20260102-000000.json", "data-20260103-000000.json"] {
             std::fs::write(dir.join(n), "{}").unwrap();
         }
-        Data::default().backup_to(&dir, 2).unwrap();
+        Data::default().backup_to(&[], &dir, 2).unwrap();
         let names: Vec<_> = Data::list_backups(&dir).iter().map(|b| b.path.file_name().unwrap().to_string_lossy().into_owned()).collect();
         assert_eq!(names.len(), 2);
         assert!(!names.contains(&"data-20260101-000000.json".to_string()));

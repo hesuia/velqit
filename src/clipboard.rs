@@ -23,7 +23,7 @@ pub struct ClipItem {
 }
 
 /// Tells the watcher that the clipboard content changed.
-#[cfg_attr(not(windows), allow(dead_code))]
+#[cfg_attr(not(any(windows, target_os = "linux")), allow(dead_code))]
 pub fn notify() {
     if let Some(tx) = WAKE.get() {
         let _ = tx.try_send(());
@@ -90,7 +90,6 @@ fn read_clip(clip: &mut arboard::Clipboard) -> Option<(ClipKind, String)> {
 pub fn spawn_watcher(tx: Sender<ClipItem>, wake: crate::platform::Waker) {
     let (wake_tx, wake_rx) = crossbeam_channel::bounded(1);
     let _ = WAKE.set(wake_tx);
-    let idle = crate::platform::CLIPBOARD_IDLE_POLL;
     std::thread::spawn(move || {
         let mut clip = None;
         // What was last seen, so polling an unchanged clipboard does nothing.
@@ -118,7 +117,8 @@ pub fn spawn_watcher(tx: Sender<ClipItem>, wake: crate::platform::Waker) {
                     wake();
                 }
             }
-            let _ = wake_rx.recv_timeout(idle);
+            // Asked each time: whether changes are reported is only known once the platform started.
+            let _ = wake_rx.recv_timeout(crate::platform::clipboard_idle_poll());
         }
     });
 }

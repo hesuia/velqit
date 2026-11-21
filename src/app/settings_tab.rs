@@ -37,9 +37,14 @@ pub fn setup(w: &MainWindow) {
             st.paste_after_select = c.get_paste_after_select();
             st.record_files = c.get_record_files();
             st.hide_on_blur = c.get_hide_on_blur();
-            st.history_limit = c.get_history_limit().max(10) as usize;
+            // 0 = no limit; otherwise keep at least a few.
+            st.history_limit = match c.get_history_limit().max(0) as usize {
+                0 => 0,
+                n => n.max(10),
+            };
             st.note_expire_days = c.get_note_expire_days().max(0) as u32;
-            s.data.trim_history();
+            let r = s.history.trim(s.data.settings.history_limit);
+            s.db(r);
             clipboard::configure(&s.data.settings);
             s.dirty = true;
         });
@@ -47,7 +52,7 @@ pub fn setup(w: &MainWindow) {
     c.on_renderer_selected(|i| {
         with_state(|s| {
             if let Some(r) = RENDERERS.get(i as usize) {
-                s.data.settings.renderer = (*r).into();
+                s.data.local.renderer = (*r).into();
                 s.dirty = true;
                 s.settings_refresh();
             }
@@ -120,7 +125,7 @@ impl State {
         c.set_autostart(platform::autostart_enabled());
         c.set_data_dir(Data::dir().display().to_string().into());
         c.set_renderers(strings(RENDERERS.iter().map(|r| r.to_string()).collect::<Vec<_>>()));
-        c.set_renderer_index(RENDERERS.iter().position(|r| *r == st.renderer).unwrap_or(0) as i32);
-        c.set_renderer_restart(crate::ACTIVE_RENDERER.get().is_some_and(|a| *a != st.renderer));
+        c.set_renderer_index(RENDERERS.iter().position(|r| *r == self.data.local.renderer).unwrap_or(0) as i32);
+        c.set_renderer_restart(crate::ACTIVE_RENDERER.get().is_some_and(|a| *a != self.data.local.renderer));
     }
 }

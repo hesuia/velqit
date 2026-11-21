@@ -44,7 +44,10 @@ pub fn setup(w: &MainWindow) {
         with_state(|s| {
             s.stop_capture();
             s.capturing = Some((i as usize, is_to));
-            s.platform.start_capture();
+            if let Err(e) = s.platform.start_capture() {
+                s.capturing = None;
+                s.set_status(e);
+            }
             s.remap_refresh();
         });
     });
