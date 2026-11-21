@@ -10,7 +10,7 @@
 use super::Notify;
 use super::hotkey::{Filter, Hotkey};
 use crate::model::RemapRule;
-use crate::platform::{Event, HotkeyAction};
+use crate::platform::{Event, HotkeyAction, Waker};
 use crate::remap::{Action, Capture, Engine};
 use evdev::{AttributeSet, Device, EventType, InputEvent, KeyCode, uinput::VirtualDevice};
 use std::os::fd::AsRawFd;
@@ -158,6 +158,8 @@ struct Shared {
     has_rules: AtomicBool,
     hotkeys: Mutex<Vec<Hotkey>>,
     notify: Notify,
+    /// Wakes the UI thread, which polls the capture for its result (there is no event for it).
+    wake: Waker,
 }
 
 struct Running {
@@ -207,9 +209,15 @@ pub struct Remapper {
 }
 
 impl Remapper {
-    pub fn new(notify: Notify) -> Self {
-        let shared =
-            Shared { engine: Mutex::new(Engine::new()), capture: Mutex::new(None), has_rules: AtomicBool::new(false), hotkeys: Mutex::new(Vec::new()), notify };
+    pub fn new(notify: Notify, wake: Waker) -> Self {
+        let shared = Shared {
+            engine: Mutex::new(Engine::new()),
+            capture: Mutex::new(None),
+            has_rules: AtomicBool::new(false),
+            hotkeys: Mutex::new(Vec::new()),
+            notify,
+            wake,
+        };
         Remapper { shared: Arc::new(shared), running: Mutex::new(None) }
     }
 
@@ -232,7 +240,9 @@ impl Remapper {
         lock(&self.shared.engine).set_paused(paused);
     }
 
-    pub fn start_capture(&self) {
+    /// Starts recording; fails when the keyboards cannot be grabbed, since nothing could then be
+    /// recorded (and the failure must not leave a capture behind that never completes).
+    pub fn start_capture(&self) -> Result<(), String> {
         // Capture first, so no new output can start; then release the held ones, whose key-ups
         // the capture will swallow.
         *lock(&self.shared.capture) = Some(Capture::default());
@@ -240,7 +250,11 @@ impl Remapper {
             let actions = lock(&self.shared.engine).release_all();
             emit_actions(&mut lock(&r.out), actions);
         }
-        let _ = self.reconcile();
+        if let Err(e) = self.reconcile() {
+            *lock(&self.shared.capture) = None;
+            return Err(e);
+        }
+        Ok(())
     }
 
     pub fn cancel_capture(&self) {
@@ -363,6 +377,7 @@ fn handle_key(shared: &Shared, out: &Mutex<Output>, code: u16, value: i32) {
                 // Recording a combination for the editor: swallow every key.
                 if let (Some(vk), true) = (to_vk(code), value != 2) {
                     cap.feed(vk, value != 0);
+                    (shared.wake)();
                 }
                 return;
             }

@@ -20,7 +20,9 @@ impl Platform {
 
     pub fn paste_to_previous(&self, _cursor_back: usize) {}
 
-    pub fn start_capture(&self) {}
+    pub fn start_capture(&self) -> Result<(), String> {
+        Ok(())
+    }
 
     pub fn cancel_capture(&self) {}
 

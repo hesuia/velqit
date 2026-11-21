@@ -100,11 +100,12 @@ impl Platform {
         });
     }
 
-    pub fn start_capture(&self) {
+    pub fn start_capture(&self) -> Result<(), String> {
         // Capture first, so no new output can start; then release the held ones, whose key-ups
         // the capture will swallow.
         *hook::lock(&CAPTURE) = Some(Capture::default());
         hook::release_all();
+        Ok(())
     }
 
     pub fn cancel_capture(&self) {

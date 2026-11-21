@@ -32,6 +32,7 @@ pub struct Platform {
 
 impl Platform {
     pub fn start(wake: Waker, tx: Sender<Event>) -> Self {
+        let capture_wake = wake.clone();
         let notify: Notify = Arc::new(move |ev| {
             if tx.send(ev).is_ok() {
                 wake();
@@ -41,7 +42,7 @@ impl Platform {
         x11::init(notify.clone());
         let remap_paused = Arc::new(AtomicBool::new(false));
         let tray = tray::Tray::spawn(notify.clone(), remap_paused.clone());
-        Platform { remap: remap::Remapper::new(notify), tray, remap_paused }
+        Platform { remap: remap::Remapper::new(notify, capture_wake), tray, remap_paused }
     }
 
     /// Applies hotkeys and remaps; returns human-readable errors.
@@ -65,8 +66,8 @@ impl Platform {
         x11::paste(cursor_back);
     }
 
-    pub fn start_capture(&self) {
-        self.remap.start_capture();
+    pub fn start_capture(&self) -> Result<(), String> {
+        self.remap.start_capture()
     }
 
     pub fn cancel_capture(&self) {
