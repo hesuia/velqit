@@ -1,13 +1,15 @@
 //! Linux backend. Implemented: key remapping and hotkeys (`remap.rs` / `hotkey.rs`: evdev grab +
 //! uinput), tray (`tray.rs`: StatusNotifierItem), single instance with launch requests
-//! (`instance.rs`), autostart (`autostart.rs`) and window drag. Paste and window tracking are
-//! stubs. Put further Linux-specific code in this directory.
+//! (`instance.rs`), autostart (`autostart.rs`), window drag, and in X11 sessions paste,
+//! foreground tracking, raising/centering and the clipboard source (`x11.rs`). Under Wayland
+//! the X11 parts stay stubs. Put further Linux-specific code in this directory.
 
 mod autostart;
 mod hotkey;
 mod instance;
 mod remap;
 mod tray;
+mod x11;
 
 pub use autostart::{autostart_enabled, set_autostart};
 pub use instance::ensure_single_instance;
@@ -36,6 +38,7 @@ impl Platform {
             }
         });
         instance::serve(notify.clone());
+        x11::init(notify.clone());
         let remap_paused = Arc::new(AtomicBool::new(false));
         let tray = tray::Tray::spawn(notify.clone(), remap_paused.clone());
         Platform { remap: remap::Remapper::new(notify), tray, remap_paused }
@@ -58,7 +61,9 @@ impl Platform {
         }
     }
 
-    pub fn paste_to_previous(&self, _cursor_back: usize) {}
+    pub fn paste_to_previous(&self, cursor_back: usize) {
+        x11::paste(cursor_back);
+    }
 
     pub fn start_capture(&self) {
         self.remap.start_capture();
@@ -86,7 +91,7 @@ pub fn clipboard_is_sensitive() -> bool {
 
 /// The app that put the current content on the clipboard, and its window title.
 pub fn clipboard_source() -> Source {
-    Source::default()
+    x11::clipboard_source()
 }
 
 pub const AUTOSTART_SUPPORTED: bool = true;
@@ -119,13 +124,16 @@ pub fn begin_window_drag(window: &slint::Window, hit: i32) {
     });
 }
 
-/// `Some(true)` when the foreground window belongs to this process; the stub never knows.
+/// `Some(true)` when the active window belongs to this process; `None` when it is not known
+/// (Wayland, or no window active).
 pub fn foreground_is_own() -> Option<bool> {
-    None
+    x11::foreground_is_own()
 }
 
-pub fn initial_window_origin(_w: i32, _h: i32) -> Option<(i32, i32)> {
-    None
+pub fn initial_window_origin(w: i32, h: i32) -> Option<(i32, i32)> {
+    x11::initial_window_origin(w, h)
 }
 
-pub fn raise_main_window(_center: bool) {}
+pub fn raise_main_window(center: bool) {
+    x11::raise_main_window(center);
+}

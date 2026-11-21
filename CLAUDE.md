@@ -1,6 +1,6 @@
 # CLAUDE.md
 
-velqit: clipboard history, snippets, notes and key remapping in one tray app (Rust + Slint, software renderer). Windows is the primary target; Linux has the GUI, data features, key remapping and hotkeys (`platform/linux/remap.rs` / `hotkey.rs`: evdev grab + uinput, needs `input` group access; hotkeys are matched on the remapped output stream, so any configured hotkey keeps the keyboards grabbed), a StatusNotifierItem tray (`tray.rs`, `ksni`), single instance (`instance.rs`: running `velqit` again opens the window, `velqit --action clipboard|snippets|new-note` can be bound to a desktop shortcut), XDG autostart and window drag; paste and window tracking are still stubs in `platform/linux/mod.rs`.
+velqit: clipboard history, snippets, notes and key remapping in one tray app (Rust + Slint, software renderer). Windows is the primary target; Linux has the GUI, data features, key remapping and hotkeys (`platform/linux/remap.rs` / `hotkey.rs`: evdev grab + uinput, needs `input` group access; hotkeys are matched on the remapped output stream, so any configured hotkey keeps the keyboards grabbed), a StatusNotifierItem tray (`tray.rs`, `ksni`), single instance (`instance.rs`: running `velqit` again opens the window, `velqit --action clipboard|snippets|new-note` can be bound to a desktop shortcut), XDG autostart and window drag, and in X11 sessions (`x11.rs`, `x11rb`; chosen at run time like winit does) paste via XTest, foreground tracking, raise/center and the clipboard source app. Under Wayland those X11 parts are stubs (no paste, no foreground tracking).
 
 ## Commands
 
@@ -19,7 +19,7 @@ Development happens in WSL; the Windows build is cross-compiled and run on the W
 **Platform layer** (`src/platform/`)
 - `mod.rs` defines `Event`, `HotkeyAction` and `Waker`, and re-exports an explicit list of items from the active backend (`windows/`, `linux/` or `other.rs`). Both backends must provide exactly those items, including the `AUTOSTART_SUPPORTED` / `CLIPBOARD_IDLE_POLL` constants; app code never uses `cfg!(windows)`.
 - `windows/` owns one thread (`mod.rs`) with the low-level keyboard hook (`hook.rs`), `RegisterHotKey` (`hotkey.rs`) and the tray window (`tray.rs`). `window.rs` (drag, raise, foreground tracking, raw-input fix), `clipboard_owner.rs` and `autostart.rs` hold the rest.
-- `linux/` is the Linux backend (remap + hotkeys via evdev/uinput, tray, single instance, autostart; paste and window tracking are stubs; keep all Linux-specific code here). `other.rs` is the all-stub fallback for any other OS.
+- `linux/` is the Linux backend (remap + hotkeys via evdev/uinput, tray, single instance, autostart, and X11-only paste / window tracking in `x11.rs`; keep all Linux-specific code here). `other.rs` is the all-stub fallback for any other OS.
 - `src/remap.rs` is the OS-independent remap engine (pure state machine, unit-tested). Platform code only feeds it key events and sends back the returned `Action`s. Add remap behavior and tests here, not in the backend.
 - `src/keys.rs` key names use Windows virtual-key codes; other backends must translate.
 

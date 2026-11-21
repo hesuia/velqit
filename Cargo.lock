@@ -4719,6 +4719,7 @@ dependencies = [
  "slint",
  "slint-build",
  "windows",
+ "x11rb",
 ]
 
 [[package]]
