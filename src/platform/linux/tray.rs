@@ -22,13 +22,13 @@ impl ksni::Tray for VelqitTray {
         "velqit".into()
     }
 
+    /// Left empty so the panel uses the pixmaps below instead of a theme icon.
     fn icon_name(&self) -> String {
-        "edit-paste".into()
+        String::new()
     }
 
-    /// Used when the icon theme has no `edit-paste`.
     fn icon_pixmap(&self) -> Vec<ksni::Icon> {
-        vec![fallback_icon(32)]
+        vec![icon_from_rgba(32, include_bytes!("../../../assets/icon-32.rgba")), icon_from_rgba(64, include_bytes!("../../../assets/icon-64.rgba"))]
     }
 
     fn tool_tip(&self) -> ksni::ToolTip {
@@ -61,19 +61,9 @@ impl ksni::Tray for VelqitTray {
     }
 }
 
-/// A plain rounded square in the accent color, as ARGB32 in network byte order.
-fn fallback_icon(size: i32) -> ksni::Icon {
-    let r = size as f32 * 0.2;
-    let mut data = Vec::with_capacity((size * size * 4) as usize);
-    for y in 0..size {
-        for x in 0..size {
-            // Distance outside the inner rectangle, for the rounded corners.
-            let dx = (r - x as f32 - 0.5).max(x as f32 + 0.5 - (size as f32 - r)).max(0.0);
-            let dy = (r - y as f32 - 0.5).max(y as f32 + 0.5 - (size as f32 - r)).max(0.0);
-            let inside = (dx * dx + dy * dy).sqrt() <= r;
-            data.extend_from_slice(if inside { &[0xFF, 0x3A, 0x6E, 0xD8] } else { &[0, 0, 0, 0] });
-        }
-    }
+/// Converts raw RGBA (assets/icon-N.rgba) to the ARGB32 network byte order SNI expects.
+fn icon_from_rgba(size: i32, rgba: &[u8]) -> ksni::Icon {
+    let data = rgba.chunks_exact(4).flat_map(|p| [p[3], p[0], p[1], p[2]]).collect();
     ksni::Icon { width: size, height: size, data }
 }
 

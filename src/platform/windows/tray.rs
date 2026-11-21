@@ -20,6 +20,16 @@ static TRAY_HWND: AtomicIsize = AtomicIsize::new(0);
 /// Broadcast when Explorer (re)starts; the icon has to be added again then.
 static TASKBAR_CREATED: AtomicU32 = AtomicU32::new(0);
 
+/// The icon embedded in the exe (resource id 1, see build.rs); the stock icon if it is missing.
+fn app_icon() -> HICON {
+    // SAFETY: GetModuleHandleW(None) takes no pointers and returns this exe's handle; LoadIconW gets that handle and
+    // resource id 1, an integer resource (MAKEINTRESOURCE), not a real pointer.
+    unsafe {
+        let module = GetModuleHandleW(None).unwrap_or_default();
+        LoadIconW(Some(module.into()), PCWSTR(1 as _)).or_else(|_| LoadIconW(None, IDI_APPLICATION)).unwrap_or_default()
+    }
+}
+
 fn tray_data(hwnd: HWND) -> NOTIFYICONDATAW {
     let mut nid = NOTIFYICONDATAW {
         cbSize: size_of::<NOTIFYICONDATAW>() as u32,
@@ -27,8 +37,7 @@ fn tray_data(hwnd: HWND) -> NOTIFYICONDATAW {
         uID: 1,
         uFlags: NIF_ICON | NIF_MESSAGE | NIF_TIP,
         uCallbackMessage: WM_TRAY,
-        // SAFETY: loads a stock system icon; no module handle or pointers involved.
-        hIcon: unsafe { LoadIconW(None, IDI_APPLICATION).unwrap_or_default() },
+        hIcon: app_icon(),
         ..Default::default()
     };
     for (dst, src) in nid.szTip.iter_mut().zip("velqit".encode_utf16()) {

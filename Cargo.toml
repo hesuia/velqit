@@ -43,6 +43,7 @@ x11rb = { version = "0.13", features = ["randr", "xfixes", "xtest"] }
 
 [build-dependencies]
 slint-build = "1.18.1"
+embed-resource = "3"
 
 # IME preedit drawing fix (see patches/ and docs/slint-migration/HANDOFF.md).
 [patch.crates-io]
