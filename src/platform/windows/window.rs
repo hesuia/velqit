@@ -1,6 +1,8 @@
 //! Window helpers: drag, foreground tracking, raising, raw-input workaround.
 
-use super::{Event, emit};
+use super::emit;
+use crate::platform::Event;
+use crate::platform::common::{MAIN_WINDOW_TITLE, Rect, clean_title};
 use windows::Win32::Foundation::*;
 use windows::Win32::System::Threading::GetCurrentThreadId;
 use windows::Win32::UI::Accessibility::HWINEVENTHOOK;
@@ -32,21 +34,19 @@ pub(super) fn window_title(hwnd: HWND) -> String {
     let mut buf = [0u16; 512];
     // SAFETY: the buffer is passed as a slice, so its length bounds the write.
     let len = unsafe { GetWindowTextW(hwnd, &mut buf) }.max(0) as usize;
-    let title = String::from_utf16_lossy(&buf[..len.min(buf.len())]);
-    title.trim().chars().take(200).collect()
+    clean_title(&String::from_utf16_lossy(&buf[..len.min(buf.len())]))
+}
+
+fn to_rect(r: RECT) -> Rect {
+    Rect { x: r.left, y: r.top, w: r.right - r.left, h: r.bottom - r.top }
 }
 
 /// The primary monitor's work area (the screen minus the taskbar).
-fn work_area() -> Option<RECT> {
+fn work_area() -> Option<Rect> {
     let mut work = RECT::default();
     // SAFETY: SPI_GETWORKAREA writes one RECT to the pointer, which points at `work`.
     unsafe { SystemParametersInfoW(SPI_GETWORKAREA, 0, Some(&mut work as *mut RECT as *mut _), SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0)) }.ok()?;
-    Some(work)
-}
-
-/// Top-left position that centers a `w` x `h` window in `area`.
-fn centered_in(area: RECT, w: i32, h: i32) -> (i32, i32) {
-    (area.left + ((area.right - area.left) - w) / 2, area.top + ((area.bottom - area.top) - h) / 2)
+    Some(to_rect(work))
 }
 
 /// Starts a native move/resize drag of the foreground window (ours, since the user just clicked it;
@@ -93,13 +93,13 @@ pub fn initial_window_origin(w: i32, h: i32) -> Option<(i32, i32)> {
         }
     };
     let dpi = if dpi > 0 { dpi } else { 96 };
-    Some(centered_in(work_area()?, w * dpi / 96, h * dpi / 96))
+    Some(work_area()?.centered(w * dpi / 96, h * dpi / 96))
 }
 
-/// The top-level window of this thread titled "velqit" (the main window), if it exists.
+/// The main window: the top-level window of this thread with the main title, if it exists.
 fn find_main_window() -> Option<HWND> {
     unsafe extern "system" fn find(hwnd: HWND, lparam: LPARAM) -> windows::core::BOOL {
-        if window_title(hwnd) == "velqit" {
+        if window_title(hwnd) == MAIN_WINDOW_TITLE {
             // SAFETY: `lparam` is the `&mut HWND` passed below, alive for the whole enumeration.
             unsafe { *(lparam.0 as *mut HWND) = hwnd };
             return windows::core::BOOL(0);
@@ -130,7 +130,8 @@ pub fn raise_main_window(center: bool) {
             && GetWindowRect(main, &mut rc).is_ok()
             && let Some(work) = work_area()
         {
-            let (x, y) = centered_in(work, rc.right - rc.left, rc.bottom - rc.top);
+            let rc = to_rect(rc);
+            let (x, y) = work.centered(rc.w, rc.h);
             let _ = SetWindowPos(main, None, x, y, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
         }
         let _ = SetWindowPos(main, Some(HWND_TOPMOST), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);

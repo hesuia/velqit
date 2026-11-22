@@ -1,59 +1,68 @@
-//! Global hotkeys (`RegisterHotKey`), registered on the platform thread.
+//! Global hotkeys (`RegisterHotKey`). Hotkeys belong to the thread that registers them, so the
+//! platform thread registers them when asked (`WM_APPLY_HOTKEYS`) and replies with the errors.
 
-use super::HotkeyAction;
-use crate::keys;
-use std::sync::Mutex;
-use std::sync::mpsc::Sender;
+use crate::platform::HotkeyAction;
+use crate::platform::common::Hotkey;
+use crossbeam_channel::Sender;
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
 
-/// The hotkeys that should be registered. Every apply request re-registers the latest set, so a
-/// request handled late (after its caller stopped waiting) cannot leave an older or empty set.
-pub(super) static WANTED_HOTKEYS: Mutex<Vec<(HotkeyAction, String)>> = Mutex::new(Vec::new());
-/// Where the waiting caller wants the errors of the next registration.
-pub(super) static HOTKEY_REPLY: Mutex<Option<Sender<Vec<String>>>> = Mutex::new(None);
+/// A set of hotkeys to register in place of the current ones, and where its errors go.
+pub(super) struct Request {
+    pub hotkeys: Vec<Hotkey>,
+    pub reply: Sender<Vec<String>>,
+}
 
-/// Re-registers the wanted hotkeys for the calling thread (the platform thread) and replies with
-/// the errors.
-pub(super) fn register_hotkeys(registered: &mut Vec<i32>) {
-    for id in registered.drain(..) {
-        // SAFETY: thread hotkey (no window) registered earlier by this thread.
-        let _ = unsafe { UnregisterHotKey(None, id) };
-    }
-    let mut errors = Vec::new();
-    let wanted = super::hook::lock(&WANTED_HOTKEYS).clone();
-    for (action, text) in wanted {
-        if text.trim().is_empty() {
-            continue;
+/// The `RegisterHotKey` id of an action (ids start at 1).
+fn id(action: HotkeyAction) -> i32 {
+    HotkeyAction::ALL.iter().position(|&a| a == action).map_or(0, |i| i as i32 + 1)
+}
+
+/// The action of a `WM_HOTKEY` id.
+pub(super) fn action(id: usize) -> Option<HotkeyAction> {
+    HotkeyAction::ALL.get(id.checked_sub(1)?).copied()
+}
+
+/// The thread's registered hotkeys.
+#[derive(Default)]
+pub(super) struct Registered(Vec<i32>);
+
+impl Registered {
+    /// Replaces the registered hotkeys with `hotkeys` (on the calling thread); returns the errors.
+    pub fn replace(&mut self, hotkeys: &[Hotkey]) -> Vec<String> {
+        for id in self.0.drain(..) {
+            // SAFETY: thread hotkey (no window) registered earlier by this thread.
+            let _ = unsafe { UnregisterHotKey(None, id) };
         }
-        let (m, vk) = match keys::parse_hotkey(&text) {
-            Ok(v) => v,
-            Err(e) => {
-                errors.push(e);
-                continue;
+        let mut errors = Vec::new();
+        for h in hotkeys {
+            let mut mods = MOD_NOREPEAT;
+            for (on, flag) in [(h.mods.ctrl, MOD_CONTROL), (h.mods.alt, MOD_ALT), (h.mods.shift, MOD_SHIFT), (h.mods.win, MOD_WIN)] {
+                if on {
+                    mods |= flag;
+                }
             }
-        };
-        let mut mods = MOD_NOREPEAT;
-        if m.ctrl {
-            mods |= MOD_CONTROL;
+            let id = id(h.action);
+            // SAFETY: plain call without pointers; the hotkey belongs to this thread's queue.
+            if unsafe { RegisterHotKey(None, id, mods, h.vk as u32) }.is_ok() {
+                self.0.push(id);
+            } else {
+                errors.push(format!("ホットキー '{}' を登録できません (他のアプリが使用中の可能性)", h.text));
+            }
         }
-        if m.alt {
-            mods |= MOD_ALT;
-        }
-        if m.shift {
-            mods |= MOD_SHIFT;
-        }
-        if m.win {
-            mods |= MOD_WIN;
-        }
-        let id = action as i32 + 1;
-        // SAFETY: plain call without pointers; the hotkey belongs to this thread's queue.
-        if unsafe { RegisterHotKey(None, id, mods, vk as u32) }.is_ok() {
-            registered.push(id);
-        } else {
-            errors.push(format!("ホットキー '{text}' を登録できません (他のアプリが使用中の可能性)"));
-        }
+        errors
     }
-    if let Some(tx) = super::hook::lock(&HOTKEY_REPLY).take() {
-        let _ = tx.send(errors);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ids_round_trip() {
+        for a in HotkeyAction::ALL {
+            assert_eq!(action(id(a) as usize), Some(a));
+        }
+        assert_eq!(action(0), None);
+        assert_eq!(action(HotkeyAction::ALL.len() + 1), None);
     }
 }

@@ -7,21 +7,21 @@
 mod autostart;
 mod hotkey;
 mod instance;
+mod keymap;
 mod remap;
 mod tray;
 mod x11;
 
 pub use autostart::{autostart_enabled, set_autostart};
 pub use instance::ensure_single_instance;
+pub use x11::{clipboard_source, foreground_is_own, initial_window_origin, raise_main_window};
 
-use super::{Event, HotkeyAction, Waker};
-use crate::model::{Settings, Source};
+use super::common::{Notifier, parse_hotkeys};
+use super::{Event, Waker};
+use crate::model::Settings;
 use crossbeam_channel::Sender;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-
-/// Queues an event for the UI thread and wakes it; callable from any thread.
-type Notify = Arc<dyn Fn(Event) + Send + Sync>;
 
 pub struct Platform {
     remap: remap::Remapper,
@@ -32,24 +32,17 @@ pub struct Platform {
 
 impl Platform {
     pub fn start(wake: Waker, tx: Sender<Event>) -> Self {
-        let capture_wake = wake.clone();
-        let notify: Notify = Arc::new(move |ev| {
-            if tx.send(ev).is_ok() {
-                wake();
-            }
-        });
-        instance::serve(notify.clone());
-        x11::init(notify.clone());
+        let notifier = Notifier::new(tx, wake);
+        instance::serve(notifier.clone());
+        x11::init(notifier.clone());
         let remap_paused = Arc::new(AtomicBool::new(false));
-        let tray = tray::Tray::spawn(notify.clone(), remap_paused.clone());
-        Platform { remap: remap::Remapper::new(notify, capture_wake), tray, remap_paused }
+        let tray = tray::Tray::spawn(notifier.clone(), remap_paused.clone());
+        Platform { remap: remap::Remapper::new(notifier), tray, remap_paused }
     }
 
     /// Applies hotkeys and remaps; returns human-readable errors.
     pub fn apply(&self, settings: &Settings) -> Vec<String> {
-        let hk = &settings.hotkeys;
-        let (hotkeys, mut errors) =
-            hotkey::parse(&[(HotkeyAction::Clipboard, &hk.clipboard), (HotkeyAction::Snippets, &hk.snippets), (HotkeyAction::NewNote, &hk.new_note)]);
+        let (hotkeys, mut errors) = parse_hotkeys(&settings.hotkeys);
         errors.extend(self.remap.apply(&settings.remaps, hotkeys));
         errors
     }
@@ -86,13 +79,9 @@ impl Platform {
     }
 }
 
+/// No Linux clipboard has a "do not record" marker like Windows' exclusion format.
 pub fn clipboard_is_sensitive() -> bool {
     false
-}
-
-/// The app that put the current content on the clipboard, and its window title.
-pub fn clipboard_source() -> Source {
-    x11::clipboard_source()
 }
 
 pub const AUTOSTART_SUPPORTED: bool = true;
@@ -126,18 +115,4 @@ pub fn begin_window_drag(window: &slint::Window, hit: i32) {
         None => w.drag_window(),
         Some(d) => w.drag_resize_window(d),
     });
-}
-
-/// `Some(true)` when the active window belongs to this process; `None` when it is not known
-/// (Wayland, or no window active).
-pub fn foreground_is_own() -> Option<bool> {
-    x11::foreground_is_own()
-}
-
-pub fn initial_window_origin(w: i32, h: i32) -> Option<(i32, i32)> {
-    x11::initial_window_origin(w, h)
-}
-
-pub fn raise_main_window(center: bool) {
-    x11::raise_main_window(center);
 }

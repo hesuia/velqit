@@ -1,15 +1,15 @@
 //! Tray icon through StatusNotifierItem (KDE, Xfce, Cinnamon, ...; GNOME needs the AppIndicator
 //! extension). `ksni` serves it over D-Bus from its own thread.
 
-use super::Notify;
 use crate::platform::Event;
+use crate::platform::common::{Notifier, TrayItem, tray_menu};
 use ksni::blocking::{Handle, TrayMethods};
 use ksni::menu::{CheckmarkItem, MenuItem, StandardItem};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 struct VelqitTray {
-    notify: Notify,
+    notifier: Notifier,
     remap_paused: Arc<AtomicBool>,
 }
 
@@ -36,7 +36,7 @@ impl ksni::Tray for VelqitTray {
     }
 
     fn activate(&mut self, _x: i32, _y: i32) {
-        (self.notify)(Event::TrayOpen);
+        self.notifier.send(Event::TrayOpen);
     }
 
     /// Implemented (empty) so ksni rebuilds the menu each time it opens: the pause states may
@@ -44,20 +44,20 @@ impl ksni::Tray for VelqitTray {
     fn menu_about_to_show(&mut self) {}
 
     fn menu(&self) -> Vec<MenuItem<Self>> {
-        let item = |label: &str, ev: fn() -> Event| {
-            StandardItem { label: label.into(), activate: Box::new(move |t: &mut Self| (t.notify)(ev())), ..Default::default() }.into()
-        };
-        let check = |label: &str, checked: bool, ev: fn() -> Event| {
-            CheckmarkItem { label: label.into(), checked, activate: Box::new(move |t: &mut Self| (t.notify)(ev())), ..Default::default() }.into()
-        };
-        vec![
-            item("開く", || Event::TrayOpen),
-            MenuItem::Separator,
-            check("キーリマップを一時停止", self.remap_paused.load(Ordering::Relaxed), || Event::TrayToggleRemap),
-            check("クリップボード履歴を一時停止", crate::clipboard::is_paused(), || Event::TrayToggleClip),
-            MenuItem::Separator,
-            item("終了", || Event::TrayQuit),
-        ]
+        let items = tray_menu(self.remap_paused.load(Ordering::Relaxed));
+        items
+            .into_iter()
+            .map(|item| match item {
+                TrayItem::Separator => MenuItem::Separator,
+                TrayItem::Entry { label, checked, event } => {
+                    let activate = Box::new(move |t: &mut Self| t.notifier.send(event));
+                    match checked {
+                        None => StandardItem { label: label.into(), activate, ..Default::default() }.into(),
+                        Some(checked) => CheckmarkItem { label: label.into(), checked, activate, ..Default::default() }.into(),
+                    }
+                }
+            })
+            .collect()
     }
 }
 
@@ -75,8 +75,8 @@ impl Tray {
     /// Starts serving the icon. Registers even if no StatusNotifierWatcher is up yet (velqit
     /// may start before the panel at login); the icon appears once one is. Fails without a
     /// session bus.
-    pub fn spawn(notify: Notify, remap_paused: Arc<AtomicBool>) -> Option<Tray> {
-        let tray = VelqitTray { notify, remap_paused };
+    pub fn spawn(notifier: Notifier, remap_paused: Arc<AtomicBool>) -> Option<Tray> {
+        let tray = VelqitTray { notifier, remap_paused };
         match tray.assume_sni_available(true).spawn() {
             Ok(handle) => Some(Tray { handle }),
             Err(e) => {

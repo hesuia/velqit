@@ -6,9 +6,9 @@
 //! are visible and velqit itself is not one) everything here is a no-op, see [`use_x11`].
 //! `x11rb` speaks the protocol in pure Rust, so nothing has to be installed.
 
-use super::Notify;
 use crate::model::Source;
 use crate::platform::Event;
+use crate::platform::common::{MAIN_WINDOW_TITLE, Notifier, Rect, clean_title, lock};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
@@ -49,17 +49,11 @@ const XK_LEFT: u32 = 0xFF51;
 /// a user action that should always get the window up.
 const SOURCE_PAGER: u32 = 2;
 
-/// The main window's title (`ui/main.slint`), used to find it among our windows.
-const MAIN_TITLE: &str = "velqit";
-
+/// The connection, once `init` has made one (X11 sessions only).
 static X11: OnceLock<Arc<X11>> = OnceLock::new();
 
 fn get() -> Option<&'static Arc<X11>> {
     X11.get()
-}
-
-fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
-    m.lock().unwrap_or_else(|e| e.into_inner())
 }
 
 /// Whether winit will open an X11 window, decided like winit does: `WINIT_UNIX_BACKEND` wins,
@@ -73,8 +67,8 @@ fn use_x11(backend: Option<&str>, wayland_display: Option<&str>, display: Option
     }
 }
 
-/// Connects (in an X11 session) and starts reporting foreground changes through `notify`.
-pub fn init(notify: Notify) {
+/// Connects (in an X11 session) and starts reporting foreground changes through `notifier`.
+pub fn init(notifier: Notifier) {
     let var = |k| std::env::var(k).ok();
     if !use_x11(var("WINIT_UNIX_BACKEND").as_deref(), var("WAYLAND_DISPLAY").as_deref(), var("DISPLAY").as_deref()) {
         return;
@@ -87,7 +81,7 @@ pub fn init(notify: Notify) {
         }
     };
     if X11.set(x11.clone()).is_ok() {
-        x11.track(notify);
+        x11.track(notifier);
     }
 }
 
@@ -104,14 +98,6 @@ struct X11 {
     prev: Mutex<Option<Window>>,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
-struct Rect {
-    x: i32,
-    y: i32,
-    w: i32,
-    h: i32,
-}
-
 impl X11 {
     fn connect() -> Result<X11, Box<dyn std::error::Error>> {
         let (conn, screen) = RustConnection::connect(None)?;
@@ -122,7 +108,7 @@ impl X11 {
     }
 
     /// Follows `_NET_ACTIVE_WINDOW` on a thread of its own.
-    fn track(self: Arc<Self>, notify: Notify) {
+    fn track(self: Arc<Self>, notifier: Notifier) {
         let mask = ChangeWindowAttributesAux::new().event_mask(EventMask::PROPERTY_CHANGE);
         // The cookie borrows the connection, so only its outcome is kept.
         let selected = self.conn.change_window_attributes(self.root, &mask).is_ok();
@@ -160,7 +146,7 @@ impl X11 {
                 if !own {
                     *lock(&self.prev) = Some(w);
                 }
-                notify(Event::ForegroundChanged { own });
+                notifier.send(Event::ForegroundChanged { own });
             }
             eprintln!("X11 connection lost; foreground tracking stopped");
         });
@@ -192,7 +178,7 @@ impl X11 {
 
     fn title(&self, win: Window) -> String {
         let title = self.text(win, self.atoms._NET_WM_NAME, self.atoms.UTF8_STRING).or_else(|| self.text(win, AtomEnum::WM_NAME.into(), AtomEnum::STRING));
-        title.unwrap_or_default().trim().chars().take(200).collect()
+        clean_title(&title.unwrap_or_default())
     }
 
     /// Asks the window manager (through the root window, as EWMH defines it) to act on `win`.
@@ -207,10 +193,10 @@ impl X11 {
         self.send_to_root(win, self.atoms._NET_ACTIVE_WINDOW, [SOURCE_PAGER, 0, 0, 0, 0]);
     }
 
-    /// Our main window: a client of ours titled "velqit".
+    /// Our main window: a client of ours with the main title.
     fn main_window(&self) -> Option<Window> {
         let clients = self.cardinals(self.root, self.atoms._NET_CLIENT_LIST, AtomEnum::WINDOW);
-        clients.into_iter().find(|&w| self.is_own(w) && self.title(w) == MAIN_TITLE)
+        clients.into_iter().find(|&w| self.is_own(w) && self.title(w) == MAIN_WINDOW_TITLE)
     }
 
     /// The primary monitor (RandR), else the first one.
@@ -232,7 +218,7 @@ impl X11 {
     /// Where windows are centered: the primary monitor without the panels.
     fn screen_area(&self) -> Option<Rect> {
         match (self.monitor(), self.work_area()) {
-            (Some(m), Some(w)) => Some(intersect(m, w).unwrap_or(m)),
+            (Some(m), Some(w)) => Some(m.intersect(w).unwrap_or(m)),
             (m, w) => m.or(w),
         }
     }
@@ -275,15 +261,11 @@ impl X11 {
     }
 }
 
-/// Whether the X11 integration is running, for the paste path to fall back on nothing.
-fn can_paste() -> Option<&'static Arc<X11>> {
-    get().filter(|x| x.xtest)
-}
-
 /// Switches to the window that was active before ours, then sends Ctrl+V (and `cursor_back`
 /// times Left, to put the caret back inside pasted text such as snippet placeholders).
 pub fn paste(cursor_back: usize) {
-    let Some(x) = can_paste().cloned() else { return };
+    // Without the X11 integration (or XTest) there is no way to paste.
+    let Some(x) = get().filter(|x| x.xtest).cloned() else { return };
     let _ = std::thread::Builder::new().name("velqit-paste".into()).spawn(move || {
         std::thread::sleep(Duration::from_millis(120));
         let prev = *lock(&x.prev);
@@ -318,6 +300,8 @@ pub fn clipboard_events() -> bool {
     get().is_some_and(|x| x.clipboard_events.load(Ordering::Relaxed))
 }
 
+/// `Some(true)` when the active window belongs to this process; `None` when it is not known
+/// (Wayland, or no window active).
 pub fn foreground_is_own() -> Option<bool> {
     let x = get()?;
     x.active().map(|w| x.is_own(w))
@@ -327,7 +311,7 @@ pub fn foreground_is_own() -> Option<bool> {
 pub fn initial_window_origin(w: i32, h: i32) -> Option<(i32, i32)> {
     let x = get()?;
     let scale = x.scale();
-    Some(centered(x.screen_area()?, (w as f64 * scale) as i32, (h as f64 * scale) as i32))
+    Some(x.screen_area()?.centered((w as f64 * scale) as i32, (h as f64 * scale) as i32))
 }
 
 /// Raises the main window and asks for the focus; with `center`, first moves it to the middle
@@ -339,7 +323,7 @@ pub fn raise_main_window(center: bool) {
         && let Some(area) = x.screen_area()
         && let Some(geo) = x.conn.get_geometry(win).ok().and_then(|c| c.reply().ok())
     {
-        let (px, py) = centered(area, geo.width.into(), geo.height.into());
+        let (px, py) = area.centered(geo.width.into(), geo.height.into());
         // Flags: x and y are valid (bits 8 and 9), source indication pager (bits 12-15).
         let flags = 0x100 | 0x200 | (SOURCE_PAGER << 12);
         x.send_to_root(win, x.atoms._NET_MOVERESIZE_WINDOW, [flags, px as u32, py as u32, 0, 0]);
@@ -385,16 +369,6 @@ fn find_keycode(min: u8, per_keycode: usize, keysyms: &[u32], sym: u32) -> Optio
     min.checked_add(u8::try_from(index).ok()?)
 }
 
-fn intersect(a: Rect, b: Rect) -> Option<Rect> {
-    let (x, y) = (a.x.max(b.x), a.y.max(b.y));
-    let (r, bottom) = ((a.x + a.w).min(b.x + b.w), (a.y + a.h).min(b.y + b.h));
-    (r > x && bottom > y).then_some(Rect { x, y, w: r - x, h: bottom - y })
-}
-
-fn centered(area: Rect, w: i32, h: i32) -> (i32, i32) {
-    (area.x + (area.w - w) / 2, area.y + (area.h - h) / 2)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -420,17 +394,6 @@ mod tests {
         let keysyms = [0x61, 0x41, 0, 0, 0x7A, 0x5A, 0x76, 0, 0, 0, 0, 0];
         assert_eq!(find_keycode(10, 6, &keysyms, 0x76), Some(11));
         assert_eq!(find_keycode(10, 0, &keysyms, 0x76), None);
-    }
-
-    #[test]
-    fn areas() {
-        let monitor = Rect { x: 0, y: 0, w: 1920, h: 1080 };
-        // A 28 px panel at the bottom of a two-monitor desktop.
-        let work = Rect { x: 0, y: 0, w: 3840, h: 1052 };
-        let area = intersect(monitor, work).unwrap();
-        assert_eq!(area, Rect { x: 0, y: 0, w: 1920, h: 1052 });
-        assert_eq!(centered(area, 900, 540), (510, 256));
-        assert_eq!(intersect(monitor, Rect { x: 2000, y: 0, w: 100, h: 100 }), None);
     }
 
     #[test]
