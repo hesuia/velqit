@@ -17,13 +17,14 @@ mod snippets_tab;
 mod text;
 
 use crate::clipboard::{self, ClipItem};
-use crate::history::{self, ClipId, History};
-use crate::model::{self, ClipEntry, ClipFilter, ClipKind, Data, Hotkeys, Note, Period, RemapRule, Source, VELQIT};
+use crate::history::{self, History};
+use crate::model::{self, ClipEntry, ClipKind, Data, Hotkeys, Note, Period, Source, VELQIT};
 use crate::platform::{self, Event, HotkeyAction, Platform, Waker};
+use crate::search::ClipFilter;
+use crate::time;
 use crate::{Hint, MainWindow, Shell};
 use crossbeam_channel::Receiver;
 use slint::{ComponentHandle, Timer, TimerMode};
-use snippets_tab::SnippetSort;
 use std::cell::RefCell;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -39,6 +40,16 @@ pub enum Tab {
 }
 
 impl Tab {
+    /// The hotkey that opens this tab (for the notes tab: starts a new note).
+    fn hotkey(self) -> Option<HotkeyAction> {
+        match self {
+            Tab::Clipboard => Some(HotkeyAction::Clipboard),
+            Tab::Snippets => Some(HotkeyAction::Snippets),
+            Tab::Notes => Some(HotkeyAction::NewNote),
+            _ => None,
+        }
+    }
+
     fn from_index(i: i32) -> Tab {
         match i {
             0 => Tab::Clipboard,
@@ -73,32 +84,10 @@ pub struct State {
     /// What velqit itself last put on the clipboard, so the watcher's echo is not counted again.
     self_set: Option<(ClipKind, String)>,
 
-    // clipboard tab
-    clip_filter: ClipFilter,
-    /// Ids of the entries shown, in order, and the cursor into that list.
-    clip_items: Vec<ClipId>,
-    clip_rows: Vec<Option<usize>>,
-    clip_sel: usize,
-    /// Search tokens offered for completion, the highlighted one, and whether Esc dismissed them.
-    clip_sugg: Vec<String>,
-    clip_sugg_sel: usize,
-    clip_sugg_off: bool,
-    /// The entry being edited.
-    clip_edit: Option<ClipId>,
-    /// Entry the cursor should stay on through the next refresh (set while new history arrives).
-    clip_follow: Option<ClipId>,
-    // snippets tab
-    snip_sort: SnippetSort,
-    snip_items: Vec<usize>,
-    snip_sel: Option<usize>,
-    // notes tab
-    note_period: Period,
-    note_sel: Option<u64>,
-    note_rows: Vec<Option<u64>>,
-    note_wins: Vec<note_window::NoteWin>,
-    // remap tab
-    draft_remaps: Vec<RemapRule>,
-    capturing: Option<(usize, bool)>,
+    clip: clipboard_tab::ClipView,
+    snip: snippets_tab::SnipView,
+    note: notes_tab::NoteView,
+    remap: remap_tab::RemapView,
     /// The main window has had the focus since it was shown (so losing it later means "switched away").
     was_active: bool,
     /// The main window has been given its initial position.
@@ -154,7 +143,7 @@ fn start(loaded: model::Loaded, startup: Option<Startup>) {
     let errors = platform.apply(&data.settings);
     let mut state = State {
         draft_hotkeys: data.settings.hotkeys.clone(),
-        draft_remaps: data.settings.remaps.clone(),
+        remap: remap_tab::RemapView { draft: data.settings.remaps.clone(), capturing: None },
         data,
         history,
         dirty: false,
@@ -171,23 +160,9 @@ fn start(loaded: model::Loaded, startup: Option<Startup>) {
         clip_paused: false,
         tab: Tab::Clipboard,
         self_set: None,
-        clip_filter: ClipFilter::default(),
-        clip_items: Vec::new(),
-        clip_rows: Vec::new(),
-        clip_sel: 0,
-        clip_sugg: Vec::new(),
-        clip_sugg_sel: 0,
-        clip_sugg_off: false,
-        clip_edit: None,
-        clip_follow: None,
-        snip_sort: SnippetSort::Name,
-        snip_items: Vec::new(),
-        snip_sel: None,
-        note_period: Period::All,
-        note_sel: None,
-        note_rows: Vec::new(),
-        note_wins: Vec::new(),
-        capturing: None,
+        clip: Default::default(),
+        snip: Default::default(),
+        note: Default::default(),
         was_active: false,
         placed: false,
         confirm_key: 0,
@@ -229,7 +204,7 @@ fn pump() {
             }
             if !added && s.tab == Tab::Clipboard && s.window_visible() {
                 // New entries shift the history; keep the cursor (and any edit) on the same entry.
-                s.clip_follow = s.clip_current();
+                s.clip.follow = s.clip_current();
             }
             added = true;
             let r = s.history.push(item.kind, item.text, item.source, s.data.settings.history_limit);
@@ -239,48 +214,38 @@ fn pump() {
             if s.tab == Tab::Clipboard && s.window_visible() {
                 s.clip_refresh();
             }
-            s.clip_follow = None;
+            s.clip.follow = None;
         }
         s.remap_poll_capture();
     });
     let events: Vec<Event> = with_state(|s| s.ev_rx.try_iter().collect()).unwrap_or_default();
     for ev in events {
-        match ev {
-            Event::Hotkey(HotkeyAction::Clipboard) => {
-                with_state(|s| s.show(Tab::Clipboard));
-            }
-            Event::Hotkey(HotkeyAction::Snippets) => {
-                with_state(|s| s.show(Tab::Snippets));
-            }
-            Event::Hotkey(HotkeyAction::NewNote) => {
-                with_state(|s| {
-                    s.new_note(String::new(), Source::default());
-                    s.show(Tab::Notes);
-                });
-            }
-            Event::TrayOpen => {
-                with_state(|s| {
-                    let tab = s.tab;
-                    s.show(tab);
-                });
-            }
-            Event::TrayToggleRemap => {
-                with_state(|s| s.set_remap_paused(!s.remap_paused));
-            }
-            Event::TrayToggleClip => {
-                with_state(|s| s.set_clip_paused(!s.clip_paused));
-            }
-            Event::ForegroundChanged { own } => {
-                with_state(|s| s.foreground_changed(own));
-            }
-            Event::TrayQuit => {
-                let _ = slint::quit_event_loop();
-            }
+        if let Event::TrayQuit = ev {
+            let _ = slint::quit_event_loop();
+        } else {
+            // One borrow per event: handling one may run Slint callbacks that need the state.
+            with_state(|s| s.handle_event(ev));
         }
     }
 }
 
 impl State {
+    fn handle_event(&mut self, ev: Event) {
+        match ev {
+            Event::Hotkey(HotkeyAction::Clipboard) => self.show(Tab::Clipboard),
+            Event::Hotkey(HotkeyAction::Snippets) => self.show(Tab::Snippets),
+            Event::Hotkey(HotkeyAction::NewNote) => {
+                self.new_note(String::new(), Source::default());
+                self.show(Tab::Notes);
+            }
+            Event::TrayOpen => self.show(self.tab),
+            Event::TrayToggleRemap => self.set_remap_paused(!self.remap_paused),
+            Event::TrayToggleClip => self.set_clip_paused(!self.clip_paused),
+            Event::ForegroundChanged { own } => self.foreground_changed(own),
+            Event::TrayQuit => {}
+        }
+    }
+
     fn win(&self) -> &MainWindow {
         self.window.as_ref().expect("main window")
     }
@@ -386,7 +351,7 @@ impl State {
             return;
         }
         let latest = Data::list_backups(&Data::backups_dir()).first().map(|b| b.time);
-        if latest.is_none_or(|t| model::now().saturating_sub(t) > 86400) {
+        if latest.is_none_or(|t| time::now().saturating_sub(t) > 86400) {
             let _ = self.backup_now();
         }
     }
@@ -437,7 +402,7 @@ impl State {
     fn show(&mut self, tab: Tab) {
         self.ensure_window();
         // A hotkey should always show the newest items.
-        self.clip_filter = ClipFilter::default();
+        self.clip.filter = ClipFilter::default();
         self.go(tab);
         // A window that was hidden always reappears at the same place (screen center).
         let was_hidden = !self.window_visible();
@@ -481,7 +446,7 @@ impl State {
     fn foreground_changed(&mut self, own: bool) {
         if own {
             self.was_active = true;
-        } else if self.was_active && self.data.settings.hide_on_blur && self.window_visible() && self.capturing.is_none() {
+        } else if self.was_active && self.data.settings.hide_on_blur && self.window_visible() && self.remap.capturing.is_none() {
             self.hide();
         }
     }
@@ -498,8 +463,8 @@ impl State {
     fn go(&mut self, tab: Tab) {
         self.stop_capture();
         self.tab = tab;
-        self.clip_sel = 0;
-        self.clip_edit = None;
+        self.clip.sel = 0;
+        self.clip.edit = None;
         self.confirm_key += 1;
         self.focus_token += 1;
         let w = self.win();
@@ -508,19 +473,19 @@ impl State {
         self.win().global::<crate::Clip>().set_search("".into());
         self.win().global::<crate::Snip>().set_search("".into());
         self.win().global::<crate::Notes>().set_search("".into());
-        self.clip_filter.query.clear();
+        self.clip.filter.query.clear();
         self.refresh_tab();
         self.refresh_shell();
     }
 
     fn escape(&mut self) {
         match self.tab {
-            Tab::Clipboard if !self.clip_sugg.is_empty() => {
-                self.clip_sugg_off = true;
+            Tab::Clipboard if !self.clip.sugg.is_empty() => {
+                self.clip.sugg_off = true;
                 self.clip_refresh();
             }
-            Tab::Clipboard if self.clip_edit.is_some() => {
-                self.clip_edit = None;
+            Tab::Clipboard if self.clip.edit.is_some() => {
+                self.clip.edit = None;
                 self.clip_refresh();
             }
             Tab::Clipboard | Tab::Snippets => self.hide(),
@@ -550,7 +515,7 @@ impl State {
         let hint = |k: &str, what: &str| Hint { key: k.into(), what: what.into() };
         let choose = self.choose_label();
         let mut v = match self.tab {
-            Tab::Clipboard if self.clip_edit.is_some() => vec![hint("Ctrl+S", "保存"), hint("Esc", "編集をやめる")],
+            Tab::Clipboard if self.clip.edit.is_some() => vec![hint("Ctrl+S", "保存"), hint("Esc", "編集をやめる")],
             Tab::Clipboard => {
                 vec![
                     hint("↑↓", "選択"),
@@ -582,14 +547,8 @@ impl State {
 
     /// The hotkey that opens `tab`, if any, for hints in the UI.
     fn hotkey_for(&self, tab: Tab) -> Option<&str> {
-        let h = &self.data.settings.hotkeys;
-        let key = match tab {
-            Tab::Clipboard => &h.clipboard,
-            Tab::Snippets => &h.snippets,
-            Tab::Notes => &h.new_note,
-            _ => return None,
-        };
-        (!key.trim().is_empty()).then_some(key.as_str())
+        let key = self.data.settings.hotkeys.get(tab.hotkey()?);
+        (!key.trim().is_empty()).then_some(key)
     }
 
     /// What choosing an item does, as a button label.
@@ -599,15 +558,14 @@ impl State {
 
     /// Recording swallows every key, so it must never outlive the remap tab being visible.
     fn stop_capture(&mut self) {
-        if self.capturing.take().is_some() {
+        if self.remap.capturing.take().is_some() {
             self.platform.cancel_capture();
         }
     }
 
     fn choose_snippet(&mut self, i: usize) {
         let Some(s) = self.data.snippets.get_mut(i) else { return };
-        s.last_used = model::now();
-        s.uses = s.uses.saturating_add(1);
+        s.mark_used();
         let source = Source::new(VELQIT, format!("スニペット「{}」", s.name));
         // The clipboard is read before it gets overwritten by the expanded text.
         let clip = if s.body.contains("{clipboard}") { clipboard::get_text().unwrap_or_default() } else { String::new() };
@@ -645,7 +603,7 @@ impl State {
 
     /// Copies a note's body (from the notes tab or a note window).
     fn copy_note(&mut self, id: u64) {
-        let Some(n) = self.data.notes.iter().find(|n| n.id == id) else { return };
+        let Some(n) = self.data.note(id) else { return };
         let source = Source::new(VELQIT, format!("メモ「{}」", text::note_title(n)));
         if self.copy_entry(ClipEntry::new(ClipKind::Text, n.body.clone(), source)) {
             self.set_status("メモをコピーしました");
@@ -654,14 +612,14 @@ impl State {
 
     /// Adds a note and selects it. The list is re-sorted afterwards, so refer to it by id, not position.
     fn new_note(&mut self, body: String, source: Source) {
-        let id = self.data.notes.iter().map(|n| n.id).max().unwrap_or(0) + 1;
-        let t = model::now();
+        let id = self.data.next_note_id();
+        let t = time::now();
         self.data.notes.push(Note { id, title: String::new(), body, created: t, updated: t, pinned: false, source });
-        self.note_sel = Some(id);
+        self.note.sel = Some(id);
         self.dirty = true;
         if self.window.is_some() {
             self.win().global::<crate::Notes>().set_search("".into());
-            self.note_period = Period::All;
+            self.note.period = Period::All;
             self.notes_refresh(true);
             self.focus_note_body();
         }
@@ -673,10 +631,10 @@ impl State {
         self.data = Data { local: std::mem::take(&mut self.data.local), ..d };
         self.adopt_history(true);
         self.draft_hotkeys = self.data.settings.hotkeys.clone();
-        self.draft_remaps = self.data.settings.remaps.clone();
-        self.note_sel = None;
-        self.note_wins.clear();
-        self.snip_sel = None;
+        self.remap.draft = self.data.settings.remaps.clone();
+        self.note.sel = None;
+        self.note.wins.clear();
+        self.snip.sel = None;
         clipboard::configure(&self.data.settings);
         self.apply_settings();
     }

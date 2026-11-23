@@ -10,6 +10,7 @@ mod model;
 mod platform;
 mod remap;
 mod search;
+mod time;
 
 slint::include_modules!();
 

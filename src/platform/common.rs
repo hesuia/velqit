@@ -50,7 +50,7 @@ pub struct Hotkey {
 
 /// Parses the configured hotkeys; empty ones are skipped, invalid ones reported.
 pub fn parse_hotkeys(hk: &Hotkeys) -> (Vec<Hotkey>, Vec<String>) {
-    parse_hotkey_list(&HotkeyAction::ALL.map(|a| (a, a.configured(hk))))
+    parse_hotkey_list(&HotkeyAction::ALL.map(|a| (a, hk.get(a))))
 }
 
 fn parse_hotkey_list(wanted: &[(HotkeyAction, &str)]) -> (Vec<Hotkey>, Vec<String>) {
@@ -70,15 +70,6 @@ fn parse_hotkey_list(wanted: &[(HotkeyAction, &str)]) -> (Vec<Hotkey>, Vec<Strin
 
 impl HotkeyAction {
     pub const ALL: [HotkeyAction; 3] = [HotkeyAction::Clipboard, HotkeyAction::Snippets, HotkeyAction::NewNote];
-
-    /// The hotkey text the settings assign to this action.
-    fn configured(self, hk: &Hotkeys) -> &str {
-        match self {
-            HotkeyAction::Clipboard => &hk.clipboard,
-            HotkeyAction::Snippets => &hk.snippets,
-            HotkeyAction::NewNote => &hk.new_note,
-        }
-    }
 }
 
 /// One entry of the tray menu.

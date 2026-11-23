@@ -26,8 +26,9 @@ Development happens in WSL; the Windows build is cross-compiled and run on the W
 
 **Rust app** (`src/app/`)
 - `mod.rs` has `State` (all UI state, in a thread-local reached via `with_state`), the event pump and window lifecycle.
-- One `*_tab.rs` per tab with `setup` (registers callbacks once) and `*_refresh` (pushes data into the globals).
-- `markdown.rs` turns note text into preview blocks; `text.rs` has formatting helpers.
+- One `*_tab.rs` per tab with `setup` (registers callbacks once), `*_refresh` (pushes data into the globals) and the tab's own state struct (`ClipView`, `SnipView`, `NoteView`, `RemapView`, held in `State` as `clip` / `snip` / `note` / `remap`). App-wide state stays directly in `State`.
+- `markdown.rs` turns note text into preview blocks; `text.rs` has formatting and list helpers (`step`, `header`, ...).
+- Outside `app/`: `model.rs` (data types, JSON files, backups; note/snippet edits go through its helpers such as `Note::set_text`), `search.rs` (search tokens and `ClipFilter`), `time.rs` (timestamps and their display), `history.rs` (SQLite history).
 - Background threads (platform, clipboard watcher) never touch the UI; they queue work and call a `Waker`, which does `invoke_from_event_loop(pump)`.
 - No window exists until the first hotkey / tray action (keeps a hidden tray app small). Startup never opens a window. Debug aids (these do open one at startup): `--tab N`, `--open-note`.
 

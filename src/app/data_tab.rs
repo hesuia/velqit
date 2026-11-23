@@ -1,6 +1,7 @@
 use super::text::model_of;
 use super::{State, with_state};
-use crate::model::{self, Data};
+use crate::model::Data;
+use crate::time;
 use crate::{BackupRow, DataTab, MainWindow};
 use slint::ComponentHandle;
 use std::path::{Path, PathBuf};
@@ -31,16 +32,7 @@ pub fn setup(w: &MainWindow) {
             let backups = Data::list_backups(&Data::backups_dir());
             let Some(b) = backups.iter().find(|b| b.path.file_name().is_some_and(|n| n == file.as_str())) else { return };
             match Data::load_file(&b.path) {
-                Ok(d) => {
-                    // Never replace everything without a copy to go back to.
-                    if !s.backup_now() {
-                        let msg = format!("{}（バックアップできないため中止しました）", s.status);
-                        s.set_status(msg);
-                        return;
-                    }
-                    s.replace_data(d);
-                    s.set_status("バックアップから復元しました");
-                }
+                Ok(d) => s.replace_with_backup(d, "バックアップから復元しました"),
                 Err(e) => s.set_status(e),
             }
         });
@@ -58,44 +50,47 @@ pub fn setup(w: &MainWindow) {
         });
     });
     c.on_import_merge(|| {
-        with_state(|s| {
-            let path = s.win().global::<DataTab>().get_import_path().to_string();
-            match Data::load_file(Path::new(&path)) {
-                Ok(mut d) => {
-                    let history = std::mem::take(&mut d.history);
-                    let r = s.history.merge(history, s.data.settings.history_limit);
-                    let ok = s.db(r).is_some();
-                    s.data.merge(d);
-                    s.dirty = true;
-                    if ok {
-                        s.set_status("読み込みました");
-                    }
+        with_state(|s| match s.load_import() {
+            Ok(mut d) => {
+                let history = std::mem::take(&mut d.history);
+                let r = s.history.merge(history, s.data.settings.history_limit);
+                let ok = s.db(r).is_some();
+                s.data.merge(d);
+                s.dirty = true;
+                if ok {
+                    s.set_status("読み込みました");
                 }
-                Err(e) => s.set_status(e),
             }
+            Err(e) => s.set_status(e),
         });
     });
     c.on_import_replace(|| {
-        with_state(|s| {
-            let path = s.win().global::<DataTab>().get_import_path().to_string();
-            match Data::load_file(Path::new(&path)) {
-                Ok(d) => {
-                    // Never replace everything without a copy to go back to.
-                    if !s.backup_now() {
-                        let msg = format!("{}（バックアップできないため中止しました）", s.status);
-                        s.set_status(msg);
-                        return;
-                    }
-                    s.replace_data(d);
-                    s.set_status("置き換えました");
-                }
-                Err(e) => s.set_status(e),
-            }
+        with_state(|s| match s.load_import() {
+            Ok(d) => s.replace_with_backup(d, "置き換えました"),
+            Err(e) => s.set_status(e),
         });
     });
 }
 
 impl State {
+    /// Reads the file named in the import field.
+    fn load_import(&self) -> Result<Data, String> {
+        let path = self.win().global::<DataTab>().get_import_path().to_string();
+        Data::load_file(Path::new(&path))
+    }
+
+    /// Replaces all data with `d`, but only after a backup of the current data succeeded, so
+    /// there is always a copy to go back to.
+    fn replace_with_backup(&mut self, d: Data, done: &str) {
+        if !self.backup_now() {
+            let msg = format!("{}（バックアップできないため中止しました）", self.status);
+            self.set_status(msg);
+            return;
+        }
+        self.replace_data(d);
+        self.set_status(done);
+    }
+
     fn write_export(&mut self, bytes: Result<Vec<u8>, String>) {
         let path = PathBuf::from(self.win().global::<DataTab>().get_export_path().to_string());
         let result = bytes.and_then(|b| {
@@ -114,7 +109,7 @@ impl State {
         let backups: Vec<BackupRow> = Data::list_backups(&Data::backups_dir())
             .iter()
             .map(|b| BackupRow {
-                when: format!("{}（{}）", model::datetime(b.time), model::ago(b.time)).into(),
+                when: format!("{}（{}）", time::datetime(b.time), time::ago(b.time)).into(),
                 file: b.path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default().into(),
             })
             .collect();
