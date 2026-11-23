@@ -63,7 +63,7 @@ impl ksni::Tray for VelqitTray {
 
 /// Converts raw RGBA (assets/icon-N.rgba) to the ARGB32 network byte order SNI expects.
 fn icon_from_rgba(size: i32, rgba: &[u8]) -> ksni::Icon {
-    let data = rgba.chunks_exact(4).flat_map(|p| [p[3], p[0], p[1], p[2]]).collect();
+    let data = rgba.as_chunks::<4>().0.iter().flat_map(|&[r, g, b, a]| [a, r, g, b]).collect();
     ksni::Icon { width: size, height: size, data }
 }
 
