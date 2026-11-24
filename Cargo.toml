@@ -7,8 +7,8 @@ edition = "2024"
 # Renderers are chosen at startup (Settings.renderer, see main.rs). Software (CPU drawing, ~10MB resident) is the default;
 # femtovg (OpenGL) is compiled in as an option. Run scripts/apply-slint-patch.sh once after cloning.
 # unstable-winit-030: winit window access (Linux window drag); may change between slint minor versions.
-# `~1.18` keeps `cargo update` on the minor version the vendored i-slint-core patch is for; bump it together with the script.
-slint = { version = "~1.18.1", default-features = false, features = ["std", "compat-1-2", "backend-winit", "renderer-software", "renderer-femtovg", "unstable-winit-030"] }
+# `~1.19` keeps `cargo update` on the minor version the vendored i-slint-core patch is for; bump it together with the script.
+slint = { version = "~1.19.0", default-features = false, features = ["std", "compat-1-2", "backend-winit", "renderer-software", "renderer-femtovg", "unstable-winit-030"] }
 arboard = "3.7"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
@@ -43,10 +43,10 @@ ksni = { version = "0.3.7", default-features = false, features = ["async-io", "b
 x11rb = { version = "0.13", features = ["randr", "xfixes", "xtest"] }
 
 [build-dependencies]
-slint-build = "~1.18.1"
+slint-build = "~1.19.0"
 embed-resource = "3"
 
-# IME preedit drawing fix (see patches/ and docs/slint-migration/HANDOFF.md).
+# Text drawing fixes (IME composition, TAB, symbol font fallback): patches/i-slint-core-<ver>.patch, applied by scripts/apply-slint-patch.sh.
 [patch.crates-io]
 i-slint-core = { path = "vendor/i-slint-core" }
 

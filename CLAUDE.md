@@ -4,7 +4,7 @@ velqit: clipboard history, snippets, notes and key remapping in one tray app (Ru
 
 ## Commands
 
-**After cloning, run `scripts/apply-slint-patch.sh` once.** It downloads `i-slint-core` into `vendor/` (untracked) and applies `patches/i-slint-core-1.18.1.patch` (IME composition drawing; TAB drawn as ~4 spaces instead of the missing-glyph box); `Cargo.toml` points `[patch.crates-io]` at it. Re-run it when bumping slint, and update the version/patch in the script.
+**After cloning, run `scripts/apply-slint-patch.sh` once.** It downloads `i-slint-core` into `vendor/` (untracked) and applies `patches/i-slint-core-1.19.0.patch` (IME composition drawn as underlines instead of the selection colour; TAB drawn as ~4 spaces instead of the missing-glyph box; named fallback fonts such as Cambria Math / Segoe UI Symbol for symbols parley's per-script fallback misses, e.g. 𝐸); `Cargo.toml` points `[patch.crates-io]` at it. To bump slint: change the `~x.y` pins in `Cargo.toml` and `VER` in the script, port the patch (regenerate it with `diff -ruN` against the pristine crate) and re-run the script.
 
 Development happens in WSL; the Windows build is cross-compiled and run on the Windows host.
 
