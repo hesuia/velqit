@@ -80,7 +80,7 @@ pub fn setup(w: &MainWindow) {
                 return;
             }
             if s.clip.edit.is_none() {
-                s.clip_choose_selected();
+                s.clip_choose_selected(None);
             }
         });
     });
@@ -96,7 +96,7 @@ pub fn setup(w: &MainWindow) {
         with_state(|s| {
             if let Some(k) = s.clip.rows.get(row as usize).copied().flatten() {
                 s.clip.sel = k;
-                s.clip_choose_selected();
+                s.clip_choose_selected(None);
             }
         });
     });
@@ -141,8 +141,8 @@ pub fn setup(w: &MainWindow) {
             s.clip_refresh();
         });
     });
-    c.on_choose(|| {
-        with_state(State::clip_choose_selected);
+    c.on_choose(|paste| {
+        with_state(|s| s.clip_choose_selected(Some(paste)));
     });
     c.on_toggle_pin(|| {
         with_state(|s| {
@@ -283,9 +283,10 @@ impl State {
         self.clip_current().and_then(|id| self.history.get(id).ok().flatten())
     }
 
-    fn clip_choose_selected(&mut self) {
+    /// Copies the entry under the cursor; `paste` None follows the setting.
+    fn clip_choose_selected(&mut self, paste: Option<bool>) {
         if let Some(e) = self.clip_entry() {
-            self.choose_entry(e, 0);
+            self.choose_entry(e, 0, paste.unwrap_or(self.data.settings.clip_paste));
         }
     }
 
@@ -294,7 +295,7 @@ impl State {
         let Some(e) = self.history.get(self.clip.items[k]).ok().flatten() else { return };
         let r = match action {
             Row::Choose => {
-                self.choose_entry(e, 0);
+                self.choose_entry(e, 0, self.data.settings.clip_paste);
                 return;
             }
             Row::Pin => self.history.set_pinned(e.id, !e.pinned),
@@ -389,12 +390,14 @@ impl State {
             format!("{matched} / {total} 件")
         };
         self.clip.items = items;
-        let choose = self.choose_label();
+        let choose = self.choose_label(self.data.settings.clip_paste);
+        let paste = self.data.settings.clip_paste;
         let c = self.win().global::<Clip>();
         c.set_rows(model_of(rows));
         c.set_count(count.into());
         c.set_has_history(total > 0);
         c.set_choose_label(choose.into());
+        c.set_paste_default(paste);
         c.set_suggestions(strings(sugg_labels));
         c.set_sugg_selected(sugg_sel as i32);
         self.clip_refresh_selection();

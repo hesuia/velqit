@@ -513,14 +513,15 @@ impl State {
         shell.set_remap_paused(self.remap_paused);
         shell.set_clip_paused(self.clip_paused);
         let hint = |k: &str, what: &str| Hint { key: k.into(), what: what.into() };
-        let choose = self.choose_label();
+        let clip_choose = self.choose_label(self.data.settings.clip_paste);
+        let snip_choose = self.choose_label(self.data.settings.snippet_paste);
         let mut v = match self.tab {
             Tab::Clipboard if self.clip.edit.is_some() => vec![hint("Ctrl+S", "保存"), hint("Esc", "編集をやめる")],
             Tab::Clipboard => {
                 vec![
                     hint("↑↓", "選択"),
-                    hint("Enter", choose),
-                    hint("ダブルクリック", choose),
+                    hint("Enter", clip_choose),
+                    hint("ダブルクリック", clip_choose),
                     hint("右クリック", "ピン留め・削除"),
                     hint("Ctrl+P", "ピン留め"),
                     hint("Ctrl+F", "検索"),
@@ -529,8 +530,8 @@ impl State {
             }
             Tab::Snippets => vec![
                 hint("↑↓", "選択"),
-                hint("Enter", choose),
-                hint("ダブルクリック", choose),
+                hint("Enter", snip_choose),
+                hint("ダブルクリック", snip_choose),
                 hint("Ctrl+N", "新規"),
                 hint("Ctrl+F", "検索"),
                 hint("Esc", "閉じる"),
@@ -552,8 +553,8 @@ impl State {
     }
 
     /// What choosing an item does, as a button label.
-    fn choose_label(&self) -> &'static str {
-        if self.data.settings.paste_after_select { "貼り付け" } else { "コピー" }
+    fn choose_label(&self, paste: bool) -> &'static str {
+        if paste { "貼り付け" } else { "コピー" }
     }
 
     /// Recording swallows every key, so it must never outlive the remap tab being visible.
@@ -563,7 +564,7 @@ impl State {
         }
     }
 
-    fn choose_snippet(&mut self, i: usize) {
+    fn choose_snippet(&mut self, i: usize, paste: bool) {
         let Some(s) = self.data.snippets.get_mut(i) else { return };
         s.mark_used();
         let source = Source::new(VELQIT, format!("スニペット「{}」", s.name));
@@ -571,18 +572,18 @@ impl State {
         let clip = if s.body.contains("{clipboard}") { clipboard::get_text().unwrap_or_default() } else { String::new() };
         let ex = snippet_vars::expand(&s.body, chrono::Local::now().naive_local(), &clip);
         let entry = ClipEntry::new(ClipKind::Text, ex.text, source);
-        self.choose_entry(entry, ex.cursor_back);
+        self.choose_entry(entry, ex.cursor_back, paste);
     }
 
-    /// Puts an entry on the clipboard and, if enabled, pastes it into the previous window and
+    /// Puts an entry on the clipboard and, if `paste`, pastes it into the previous window and
     /// then moves the caret `cursor_back` characters to the left.
-    fn choose_entry(&mut self, entry: ClipEntry, cursor_back: usize) {
+    fn choose_entry(&mut self, entry: ClipEntry, cursor_back: usize, paste: bool) {
         if !self.copy_entry(entry) {
             return;
         }
-        // Choosing always closes the window; whether it also pastes is a setting.
+        // Choosing always closes the window; whether it also pastes depends on the caller.
         self.hide();
-        if self.data.settings.paste_after_select {
+        if paste {
             self.platform.paste_to_previous(cursor_back);
         }
     }

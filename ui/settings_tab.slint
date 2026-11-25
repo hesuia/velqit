@@ -6,7 +6,8 @@ export global SettingsTab {
     in-out property <string> hk-snippets;
     in-out property <string> hk-new-note;
     in property <bool> hk-changed;
-    in-out property <bool> paste-after-select;
+    in-out property <bool> clip-paste;
+    in-out property <bool> snippet-paste;
     in-out property <bool> record-files;
     in-out property <bool> hide-on-blur;
     in-out property <int> history-limit: 0;
@@ -90,7 +91,8 @@ export component SettingsTabView inherits ScrollView {
             Section {
                 title: "履歴";
                 desc: "コピーした内容の記録のしかたと、選んだときの動作。";
-                CheckBox { text: "選んだら直前のウィンドウに貼り付ける（オフならコピーするだけ）"; checked <=> SettingsTab.paste-after-select; toggled => { SettingsTab.changed(); } }
+                CheckBox { text: "履歴を Enter／ダブルクリックで選んだら直前のウィンドウに貼り付ける"; checked <=> SettingsTab.clip-paste; toggled => { SettingsTab.changed(); } }
+                CheckBox { text: "スニペットを Enter／ダブルクリックで選んだら直前のウィンドウに貼り付ける"; checked <=> SettingsTab.snippet-paste; toggled => { SettingsTab.changed(); } }
                 CheckBox { text: "エクスプローラーでのファイルのコピーも記録する"; checked <=> SettingsTab.record-files; toggled => { SettingsTab.changed(); } }
                 HorizontalLayout {
                     spacing: 8px;

@@ -5,7 +5,7 @@ export global Snip {
     in property <[ListItem]> rows;
     in-out property <int> selected: -1;
     in-out property <string> search;
-    in property <string> choose-label: "貼り付け";
+    in property <bool> paste-default;
     in property <[string]> sort-options;
     in-out property <int> sort-index;
     in property <string> empty-body;
@@ -24,7 +24,7 @@ export global Snip {
     callback search-edited();
     callback sort-changed(int);
     callback add();
-    callback choose();
+    callback choose(bool);
     callback delete-snippet();
     callback name-edited();
     callback body-edited();
@@ -98,7 +98,8 @@ export component SnippetsTab inherits HorizontalLayout {
             }
             HorizontalLayout {
                 spacing: 6px;
-                Btn { text: Snip.choose-label; primary: true; clicked => { Snip.choose(); } }
+                Btn { text: "コピー"; primary: !Snip.paste-default; clicked => { Snip.choose(false); } }
+                Btn { text: "貼り付け"; primary: Snip.paste-default; clicked => { Snip.choose(true); } }
                 Rectangle { horizontal-stretch: 1; }
                 ConfirmButton { text: "削除"; key: Snip.select-key; confirmed => { Snip.delete-snippet(); } }
             }

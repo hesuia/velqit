@@ -269,8 +269,11 @@ impl Default for Hotkeys {
 pub struct Settings {
     /// Unpinned history entries kept (0 = no limit).
     pub history_limit: usize,
-    /// Paste into the previously focused window after choosing an item.
-    pub paste_after_select: bool,
+    /// Enter / double click on a clipboard history item pastes it into the previous window
+    /// (otherwise it only copies).
+    pub clip_paste: bool,
+    /// Same for snippets.
+    pub snippet_paste: bool,
     /// Unpinned notes older than this are deleted (0 = keep forever).
     pub note_expire_days: u32,
     pub hotkeys: Hotkeys,
@@ -290,7 +293,8 @@ impl Default for Settings {
     fn default() -> Self {
         Self {
             history_limit: 0,
-            paste_after_select: true,
+            clip_paste: false,
+            snippet_paste: true,
             note_expire_days: 0,
             hotkeys: Hotkeys::default(),
             remaps: Vec::new(),

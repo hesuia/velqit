@@ -10,7 +10,8 @@ export global Clip {
     // Rust moves the text cursor here (byte offset) when `cursor-token` changes.
     in property <int> cursor-pos;
     in property <int> cursor-token;
-    in property <string> choose-label: "貼り付け";
+    in property <string> choose-label: "コピー";
+    in property <bool> paste-default;
     in property <string> search-hint: "検索…  [ を入力で絞り込み";
     // filters
     // search-token completions under the search box
@@ -42,7 +43,7 @@ export global Clip {
     callback sugg-clicked(int);
     callback sugg-accept() -> bool;
     callback clear-unpinned();
-    callback choose();
+    callback choose(bool);
     callback toggle-pin();
     callback delete-entry();
     callback start-edit();
@@ -89,7 +90,8 @@ component Detail inherits VerticalLayout {
         if !Clip.editing: HorizontalLayout {
             spacing: 6px;
             alignment: start;
-            Btn { text: Clip.choose-label; primary: true; clicked => { Clip.choose(); } }
+            Btn { text: "コピー"; primary: !Clip.paste-default; clicked => { Clip.choose(false); } }
+            Btn { text: "貼り付け"; primary: Clip.paste-default; clicked => { Clip.choose(true); } }
             Chip { text: Clip.pinned ? "★ ピン留め中" : "☆ ピン留め"; checked: Clip.pinned; clicked => { Clip.toggle-pin(); } }
             if Clip.is-text: Btn { text: "編集"; clicked => { Clip.start-edit(); } }
         }

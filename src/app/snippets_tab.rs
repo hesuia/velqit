@@ -61,7 +61,7 @@ pub fn setup(w: &MainWindow) {
     c.on_enter(|| {
         with_state(|s| {
             if let Some(i) = s.snip_shown_sel() {
-                s.choose_snippet(i);
+                s.choose_snippet(i, s.data.settings.snippet_paste);
             }
         });
     });
@@ -74,7 +74,7 @@ pub fn setup(w: &MainWindow) {
     c.on_row_double_clicked(|row| {
         with_state(|s| {
             if let Some(&i) = s.snip.items.get(row as usize) {
-                s.choose_snippet(i);
+                s.choose_snippet(i, s.data.settings.snippet_paste);
             }
         });
     });
@@ -98,10 +98,10 @@ pub fn setup(w: &MainWindow) {
             c.set_name_focus_token(c.get_name_focus_token() + 1);
         });
     });
-    c.on_choose(|| {
+    c.on_choose(|paste| {
         with_state(|s| {
             if let Some(i) = s.snip_shown_sel() {
-                s.choose_snippet(i);
+                s.choose_snippet(i, paste);
             }
         });
     });
@@ -167,12 +167,12 @@ impl State {
         let sel_row = self.snip.sel.and_then(|s| items.iter().position(|&i| i == s)).map_or(-1, |r| r as i32);
         let key = self.hotkey_for(super::Tab::Snippets).unwrap_or("ホットキー").to_string();
         let sort_index = SnippetSort::ALL.iter().position(|&s| s == self.snip.sort).unwrap_or(0) as i32;
-        let choose = self.choose_label();
+        let paste = self.data.settings.snippet_paste;
         let c = self.win().global::<Snip>();
         c.set_rows(model_of(rows));
         c.set_selected(sel_row);
         c.set_sort_index(sort_index);
-        c.set_choose_label(choose.into());
+        c.set_paste_default(paste);
         c.set_has_snippets(!sn.is_empty());
         c.set_empty_body(
             format!("よく使う定型文を登録しておくと、{key} で開いて選び、Enter で貼り付けられます。\nクリップボード履歴の「スニペットにする」からも作れます。")

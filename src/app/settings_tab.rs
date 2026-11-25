@@ -34,7 +34,8 @@ pub fn setup(w: &MainWindow) {
             let w = s.win().clone_strong();
             let c = w.global::<SettingsTab>();
             let st = &mut s.data.settings;
-            st.paste_after_select = c.get_paste_after_select();
+            st.clip_paste = c.get_clip_paste();
+            st.snippet_paste = c.get_snippet_paste();
             st.record_files = c.get_record_files();
             st.hide_on_blur = c.get_hide_on_blur();
             // 0 = no limit; otherwise keep at least a few.
@@ -114,7 +115,8 @@ impl State {
         c.set_hk_snippets(self.draft_hotkeys.snippets.as_str().into());
         c.set_hk_new_note(self.draft_hotkeys.new_note.as_str().into());
         c.set_hk_changed(self.draft_hotkeys != st.hotkeys);
-        c.set_paste_after_select(st.paste_after_select);
+        c.set_clip_paste(st.clip_paste);
+        c.set_snippet_paste(st.snippet_paste);
         c.set_record_files(st.record_files);
         c.set_hide_on_blur(st.hide_on_blur);
         c.set_history_limit(st.history_limit as i32);
