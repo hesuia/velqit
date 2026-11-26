@@ -47,6 +47,8 @@ export component SnippetsTab inherits HorizontalLayout {
         init => { search.focus(); }
         nav(d) => { Snip.nav(d); }
         enter => { Snip.enter(); }
+        // The search box swallows Enter, so choosing happens here, before it sees the key.
+        pre-enter => { Snip.enter(); return true; }
         VerticalLayout {
         spacing: 6px;
         search := LineEdit {
