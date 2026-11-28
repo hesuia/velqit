@@ -5,6 +5,7 @@
 //! the X11 parts stay stubs. Put further Linux-specific code in this directory.
 
 mod autostart;
+mod device;
 mod hotkey;
 mod instance;
 mod keymap;

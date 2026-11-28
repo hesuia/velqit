@@ -7,23 +7,20 @@
 //! Key codes in the engine are Windows virtual-key codes; [`keymap`](super::keymap) translates
 //! them to evdev codes.
 
+use super::device::{self, grab_when_idle, is_keyboard, poll_readable, try_grab};
 use super::hotkey::Filter;
 use super::keymap::{CODE_COUNT, to_code, to_vk};
 use crate::model::RemapRule;
 use crate::platform::common::{Hotkey, Notifier, lock, take_finished};
 use crate::platform::{Event, HotkeyAction};
 use crate::remap::{Action, Capture, Engine};
-use evdev::{AttributeSet, Device, EventType, InputEvent, KeyCode, uinput::VirtualDevice};
+use evdev::{Device, EventType, InputEvent, uinput::VirtualDevice};
 use std::collections::HashSet;
-use std::fs::File;
-use std::io::Read;
-use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+use std::os::fd::AsRawFd;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
-
-const VIRTUAL_NAME: &str = "velqit virtual keyboard";
 
 /// Events to emit on the virtual keyboard, as (evdev code, value) with value 0 = release,
 /// 1 = press, 2 = auto-repeat.
@@ -114,22 +111,15 @@ struct Ctx {
 }
 
 impl Ctx {
-    /// Grabs `device` and starts its worker.
+    /// Grabs `device` and starts its worker. While a key is down on it the grab is left to the
+    /// worker, which waits for the release (see [`try_grab`]).
     fn attach(&self, path: PathBuf, mut device: Device) -> std::io::Result<()> {
         device.set_nonblocking(true)?;
-        device.grab()?;
+        let grabbed = try_grab(&mut device)?;
         lock(&self.active).insert(path.clone());
         let ctx = self.clone();
         let worker_path = path.clone();
-        let spawned = std::thread::Builder::new().name("velqit-evdev".into()).spawn(move || {
-            run_device(device, &ctx.shared, &ctx.out, &ctx.stop);
-            lock(&ctx.active).remove(&worker_path);
-            if !ctx.stop.load(Ordering::Relaxed) {
-                // The keyboard went away: let go of what it was holding so nothing stays down.
-                let actions = lock(&ctx.shared.engine).release_all();
-                emit_actions(&mut lock(&ctx.out), actions);
-            }
-        });
+        let spawned = std::thread::Builder::new().name("velqit-evdev".into()).spawn(move || ctx.worker(worker_path, device, grabbed));
         match spawned {
             Ok(t) => {
                 let mut threads = lock(&self.threads);
@@ -145,12 +135,30 @@ impl Ctx {
         }
     }
 
+    /// Runs one keyboard until it goes away or the remapper stops.
+    fn worker(self, path: PathBuf, mut device: Device, grabbed: bool) {
+        let ready = grabbed
+            || grab_when_idle(&mut device, &self.stop).unwrap_or_else(|e| {
+                eprintln!("cannot grab {}: {e}", path.display());
+                false
+            });
+        if ready {
+            run_device(device, &self.shared, &self.out, &self.stop);
+        }
+        lock(&self.active).remove(&path);
+        if !self.stop.load(Ordering::Relaxed) {
+            // The keyboard went away: let go of what it was holding so nothing stays down.
+            let actions = lock(&self.shared.engine).release_all();
+            emit_actions(&mut lock(&self.out), actions);
+        }
+    }
+
     /// Grabs every keyboard that has no worker yet; returns how many were added and the last error.
     fn scan(&self) -> (usize, Option<std::io::Error>) {
         let mut added = 0;
         let mut error = None;
         for (path, device) in evdev::enumerate() {
-            if !is_keyboard(&device) || lock(&self.active).contains(&path) {
+            if !is_keyboard(&path, &device) || lock(&self.active).contains(&path) {
                 continue;
             }
             match self.attach(path, device) {
@@ -182,55 +190,6 @@ impl Running {
         }
         let actions = lock(&self.ctx.shared.engine).release_all();
         emit_actions(&mut lock(&self.ctx.out), actions);
-    }
-}
-
-/// Grabs keyboards that are plugged in later. `/dev/input` is watched with inotify; the node
-/// appears before udev has set its permissions, so the change of attributes counts as well.
-fn watch_devices(ctx: Ctx) {
-    // SAFETY: plain syscall without pointers.
-    let raw = unsafe { libc::inotify_init1(libc::IN_NONBLOCK | libc::IN_CLOEXEC) };
-    if raw < 0 {
-        eprintln!("keyboard hotplug unavailable: {}", std::io::Error::last_os_error());
-        return;
-    }
-    // SAFETY: `raw` was just created by us and is owned (closed once, by the `OwnedFd`).
-    let fd = unsafe { OwnedFd::from_raw_fd(raw) };
-    // SAFETY: `fd` is an inotify descriptor and the path is a static NUL-terminated string.
-    let watch = unsafe { libc::inotify_add_watch(fd.as_raw_fd(), c"/dev/input".as_ptr(), libc::IN_CREATE | libc::IN_ATTRIB) };
-    if watch < 0 {
-        eprintln!("keyboard hotplug unavailable: {}", std::io::Error::last_os_error());
-        return;
-    }
-    let mut events = File::from(fd);
-    let mut buf = [0u8; 4096];
-    while !ctx.stop.load(Ordering::Relaxed) {
-        let mut pfd = libc::pollfd { fd: events.as_raw_fd(), events: libc::POLLIN, revents: 0 };
-        // SAFETY: `pfd` is a valid pollfd and the count is 1.
-        if unsafe { libc::poll(&mut pfd, 1, 200) } <= 0 {
-            continue;
-        }
-        // The event contents do not matter, a rescan finds what changed.
-        loop {
-            match events.read(&mut buf) {
-                Ok(n) if n > 0 => {}
-                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
-                Err(e) if e.kind() != std::io::ErrorKind::WouldBlock => {
-                    eprintln!("keyboard hotplug stopped: {e}");
-                    return;
-                }
-                _ => break,
-            }
-        }
-        // udev applies group and mode right after the node appears; give it a moment (in short
-        // steps, so stopping does not have to wait for all of it).
-        for _ in 0..6 {
-            if ctx.stop.load(Ordering::Relaxed) {
-                return;
-            }
-            std::thread::sleep(std::time::Duration::from_millis(50));
-        }
-        ctx.scan();
     }
 }
 
@@ -340,18 +299,7 @@ impl Remapper {
 const PERMISSION_HINT: &str = "/dev/input/event* と /dev/uinput へのアクセス権限が必要です(inputグループへの追加など)";
 
 fn start(shared: &Arc<Shared>) -> Result<Running, String> {
-    // The virtual keyboard has to be able to send every key any keyboard may have (numpad, media
-    // keys, ...), including ones plugged in later, or those keys would be lost. The button
-    // ranges (0x100..0x160 and BTN_TRIGGER_HAPPY from 0x2c0) are left out so the device is not
-    // taken for a mouse or a game controller.
-    let mut keys = AttributeSet::<KeyCode>::new();
-    for code in (1..0x100).chain(0x160..0x2c0) {
-        keys.insert(KeyCode::new(code));
-    }
-    let dev = VirtualDevice::builder()
-        .and_then(|b| b.name(VIRTUAL_NAME).with_keys(&keys))
-        .and_then(|b| b.build())
-        .map_err(|e| format!("仮想キーボードを作成できません ({e}): {PERMISSION_HINT}"))?;
+    let dev = device::virtual_keyboard().map_err(|e| format!("仮想キーボードを作成できません ({e}): {PERMISSION_HINT}"))?;
     let out = Arc::new(Mutex::new(Output { dev, held: [false; CODE_COUNT], filter: Filter::new(CODE_COUNT) }));
     let ctx = Ctx {
         shared: shared.clone(),
@@ -363,28 +311,24 @@ fn start(shared: &Arc<Shared>) -> Result<Running, String> {
     let (added, error) = ctx.scan();
     if added == 0 {
         let message = match error {
+            Some(e) if e.raw_os_error() == Some(libc::EBUSY) => format!("キーボードを占有できません ({e}): 他のキーリマップツールが使用中です"),
             Some(e) => format!("キーボードを占有できません ({e}): {PERMISSION_HINT}"),
             None => format!("キーボードデバイスを開けません: {PERMISSION_HINT}"),
         };
         Running { ctx, watcher: None }.stop();
         return Err(message);
     }
+    // Keyboards plugged in later.
     let watcher_ctx = ctx.clone();
-    let watcher = std::thread::Builder::new().name("velqit-hotplug".into()).spawn(move || watch_devices(watcher_ctx)).ok();
+    let stop = ctx.stop.clone();
+    let watcher = std::thread::Builder::new().name("velqit-hotplug".into()).spawn(move || device::watch(&stop, || _ = watcher_ctx.scan())).ok();
     Ok(Running { ctx, watcher })
-}
-
-fn is_keyboard(dev: &Device) -> bool {
-    dev.name() != Some(VIRTUAL_NAME) && dev.supported_keys().is_some_and(|k| k.contains(KeyCode::KEY_A) && k.contains(KeyCode::KEY_ENTER))
 }
 
 fn run_device(mut dev: Device, shared: &Shared, out: &Mutex<Output>, stop: &AtomicBool) {
     let fd = dev.as_raw_fd();
     while !stop.load(Ordering::Relaxed) {
-        let mut pfd = libc::pollfd { fd, events: libc::POLLIN, revents: 0 };
-        // SAFETY: `pfd` is a valid pollfd and the count is 1.
-        let n = unsafe { libc::poll(&mut pfd, 1, 50) };
-        if n <= 0 {
+        if !poll_readable(fd, 50) {
             continue;
         }
         let events: Vec<InputEvent> = match dev.fetch_events() {
