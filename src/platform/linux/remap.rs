@@ -114,15 +114,21 @@ struct Ctx {
 }
 
 impl Ctx {
-    /// Grabs `device` and starts its worker.
+    /// Grabs `device` and starts its worker. While a key is down on it the grab is left to the
+    /// worker, which waits for the release (see [`try_grab`]).
     fn attach(&self, path: PathBuf, mut device: Device) -> std::io::Result<()> {
         device.set_nonblocking(true)?;
-        device.grab()?;
+        let grabbed = try_grab(&mut device)?;
         lock(&self.active).insert(path.clone());
         let ctx = self.clone();
         let worker_path = path.clone();
         let spawned = std::thread::Builder::new().name("velqit-evdev".into()).spawn(move || {
-            run_device(device, &ctx.shared, &ctx.out, &ctx.stop);
+            let ready = if grabbed { Ok(true) } else { grab_when_idle(&mut device, &ctx.stop) };
+            match ready {
+                Ok(true) => run_device(device, &ctx.shared, &ctx.out, &ctx.stop),
+                Ok(false) => {}
+                Err(e) => eprintln!("cannot grab {}: {e}", worker_path.display()),
+            }
             lock(&ctx.active).remove(&worker_path);
             if !ctx.stop.load(Ordering::Relaxed) {
                 // The keyboard went away: let go of what it was holding so nothing stays down.
@@ -342,10 +348,10 @@ const PERMISSION_HINT: &str = "/dev/input/event* と /dev/uinput へのアクセ
 fn start(shared: &Arc<Shared>) -> Result<Running, String> {
     // The virtual keyboard has to be able to send every key any keyboard may have (numpad, media
     // keys, ...), including ones plugged in later, or those keys would be lost. The button
-    // ranges (0x100..0x160 and BTN_TRIGGER_HAPPY from 0x2c0) are left out so the device is not
-    // taken for a mouse or a game controller.
+    // ranges (0x100..0x160, BTN_DPAD_* at 0x220..0x224 and BTN_TRIGGER_HAPPY from 0x2c0) are
+    // left out so the device is not taken for a mouse or a game controller.
     let mut keys = AttributeSet::<KeyCode>::new();
-    for code in (1..0x100).chain(0x160..0x2c0) {
+    for code in (1..0x100).chain(0x160..0x220).chain(0x224..0x2c0) {
         keys.insert(KeyCode::new(code));
     }
     let dev = VirtualDevice::builder()
@@ -376,6 +382,55 @@ fn start(shared: &Arc<Shared>) -> Result<Running, String> {
 
 fn is_keyboard(dev: &Device) -> bool {
     dev.name() != Some(VIRTUAL_NAME) && dev.supported_keys().is_some_and(|k| k.contains(KeyCode::KEY_A) && k.contains(KeyCode::KEY_ENTER))
+}
+
+/// Grabs `dev` unless one of its keys is down; returns whether it did.
+///
+/// A key held while the grab starts would stay down for good: the compositor saw its press on
+/// the physical keyboard, but its release only reaches us (and a release from the virtual
+/// keyboard does not count for the physical one), so it repeats forever (e.g. the Enter that
+/// launched velqit from a terminal) or, for a modifier, turns every key into a shortcut.
+fn try_grab(dev: &mut Device) -> std::io::Result<bool> {
+    if dev.get_key_state()?.iter().next().is_some() {
+        return Ok(false);
+    }
+    // Everything queued so far has already reached the compositor; replaying it after the grab
+    // would type it twice.
+    drain(dev)?;
+    dev.grab()?;
+    // A key pressed between the check and the grab: let go and wait for it as well.
+    if dev.get_key_state()?.iter().next().is_some() {
+        dev.ungrab()?;
+        return Ok(false);
+    }
+    Ok(true)
+}
+
+/// Retries [`try_grab`] until it succeeds; returns false when stopped first.
+fn grab_when_idle(dev: &mut Device, stop: &AtomicBool) -> std::io::Result<bool> {
+    while !try_grab(dev)? {
+        if stop.load(Ordering::Relaxed) {
+            return Ok(false);
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    Ok(true)
+}
+
+/// Discards the events waiting on the (non-blocking) device.
+fn drain(dev: &mut Device) -> std::io::Result<()> {
+    loop {
+        match dev.fetch_events() {
+            Ok(it) => {
+                if it.count() == 0 {
+                    return Ok(());
+                }
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => return Ok(()),
+            Err(e) => return Err(e),
+        }
+    }
 }
 
 fn run_device(mut dev: Device, shared: &Shared, out: &Mutex<Output>, stop: &AtomicBool) {
