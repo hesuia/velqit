@@ -5,6 +5,7 @@
 //! entries are listed first. Only the UI thread uses the connection.
 
 use crate::model::{self, ClipEntry, ClipKind, Source, VELQIT};
+use crate::time;
 use rusqlite::{Connection, OptionalExtension, Row, params};
 use std::path::{Path, PathBuf};
 
@@ -151,7 +152,7 @@ impl History {
         match Self::open(&path) {
             Ok(history) => Opened { history, warning: None },
             Err(e) if is_corrupt(&e) => {
-                let broken = path.with_file_name(format!("history-broken-{}.db", model::stamp(model::now())));
+                let broken = path.with_file_name(format!("history-broken-{}.db", time::stamp(time::now())));
                 if let Err(re) = std::fs::rename(&path, &broken) {
                     return memory(format!("history.db が壊れていて退避もできませんでした（{e} / {re}）。この起動中の履歴は保存されません"));
                 }
@@ -267,7 +268,7 @@ impl History {
                 }
                 self.conn.execute(
                     "UPDATE clips SET seq = ?2, time = ?3, count = ?4, app = ?5, title = ?6 WHERE id = ?1",
-                    params![e.id, seq, model::now() as i64, e.count as i64, e.source.app, e.source.title],
+                    params![e.id, seq, time::now() as i64, e.count as i64, e.source.app, e.source.title],
                 )?;
                 e.id
             }
@@ -473,9 +474,9 @@ mod tests {
         for t in ["say \"hi\" twice", "ab", "x ab y", "https://example.com", "two words here"] {
             push(&h, t);
         }
-        let now = model::now();
+        let now = time::now();
         let run = |q: &str| {
-            let f = model::ClipFilter { query: q.into() };
+            let f = crate::search::ClipFilter { query: q.into() };
             let mut v: Vec<String> = h.search(&f.sql(now), f.matcher(now), 100).unwrap().entries.into_iter().map(|e| e.text).collect();
             v.sort();
             v

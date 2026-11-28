@@ -1,24 +1,31 @@
 //! Tray icon window: menu, clipboard-change listener.
 
-use super::hook::{ENGINE, lock};
-use super::{Event, emit};
-use crate::remap::Engine;
+use super::emit;
+use super::hook::with_engine;
+use crate::platform::Event;
+use crate::platform::common::{TrayItem, tray_menu};
 use std::sync::atomic::{AtomicIsize, AtomicU32, Ordering};
 use windows::Win32::Foundation::*;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Shell::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
-use windows::core::{Owned, PCWSTR, w};
+use windows::core::{HSTRING, Owned, PCWSTR, w};
 
 const WM_TRAY: u32 = WM_APP + 2;
-const MENU_OPEN: usize = 1;
-const MENU_QUIT: usize = 2;
-const MENU_PAUSE_REMAP: usize = 3;
-const MENU_PAUSE_CLIP: usize = 4;
 
 static TRAY_HWND: AtomicIsize = AtomicIsize::new(0);
 /// Broadcast when Explorer (re)starts; the icon has to be added again then.
 static TASKBAR_CREATED: AtomicU32 = AtomicU32::new(0);
+
+/// The icon embedded in the exe (resource id 1, see build.rs); the stock icon if it is missing.
+fn app_icon() -> HICON {
+    // SAFETY: GetModuleHandleW(None) takes no pointers and returns this exe's handle; LoadIconW gets that handle and
+    // resource id 1, an integer resource (MAKEINTRESOURCE), not a real pointer.
+    unsafe {
+        let module = GetModuleHandleW(None).unwrap_or_default();
+        LoadIconW(Some(module.into()), PCWSTR(1 as _)).or_else(|_| LoadIconW(None, IDI_APPLICATION)).unwrap_or_default()
+    }
+}
 
 fn tray_data(hwnd: HWND) -> NOTIFYICONDATAW {
     let mut nid = NOTIFYICONDATAW {
@@ -27,8 +34,7 @@ fn tray_data(hwnd: HWND) -> NOTIFYICONDATAW {
         uID: 1,
         uFlags: NIF_ICON | NIF_MESSAGE | NIF_TIP,
         uCallbackMessage: WM_TRAY,
-        // SAFETY: loads a stock system icon; no module handle or pointers involved.
-        hIcon: unsafe { LoadIconW(None, IDI_APPLICATION).unwrap_or_default() },
+        hIcon: app_icon(),
         ..Default::default()
     };
     for (dst, src) in nid.szTip.iter_mut().zip("velqit".encode_utf16()) {
@@ -52,35 +58,39 @@ pub(super) fn remove_icon() {
     }
 }
 
-/// Shows the tray menu at the cursor and returns the chosen command (0 if none).
-fn track_menu(hwnd: HWND) -> usize {
+/// Shows the tray menu at the cursor and returns the event of the chosen entry.
+fn track_menu(hwnd: HWND) -> Option<Event> {
     // SAFETY: no arguments.
-    let Ok(menu) = (unsafe { CreatePopupMenu() }) else { return 0 };
+    let menu = unsafe { CreatePopupMenu() }.ok()?;
     // SAFETY: the new menu is owned here and destroyed once, by `Owned`.
     let menu = unsafe { Owned::new(menu) };
-    let remap_paused = lock(&ENGINE).as_ref().is_some_and(Engine::paused);
-    let checked = |on: bool| if on { MF_CHECKED } else { MF_UNCHECKED };
-    let items = [
-        (MF_STRING, MENU_OPEN, w!("開く")),
-        (MF_SEPARATOR, 0, PCWSTR::null()),
-        (MF_STRING | checked(remap_paused), MENU_PAUSE_REMAP, w!("キーリマップを一時停止")),
-        (MF_STRING | checked(crate::clipboard::is_paused()), MENU_PAUSE_CLIP, w!("クリップボード履歴を一時停止")),
-        (MF_SEPARATOR, 0, PCWSTR::null()),
-        (MF_STRING, MENU_QUIT, w!("終了")),
-    ];
+    let items = tray_menu(with_engine(|e| e.paused()));
+    // Command ids are the item index + 1 (0 means nothing was chosen).
+    for (i, item) in items.iter().enumerate() {
+        let (flags, label) = match item {
+            TrayItem::Separator => (MF_SEPARATOR, None),
+            TrayItem::Entry { label, checked, .. } => {
+                let check = if *checked == Some(true) { MF_CHECKED } else { MF_UNCHECKED };
+                (MF_STRING | check, Some(HSTRING::from(*label)))
+            }
+        };
+        let label = label.as_ref().map_or(PCWSTR::null(), |l| PCWSTR(l.as_ptr()));
+        // SAFETY: `menu` is a live menu; the label is NUL-terminated and alive (or null for a
+        // separator), and AppendMenuW copies it during the call.
+        let _ = unsafe { AppendMenuW(*menu, flags, i + 1, label) };
+    }
     let mut pt = POINT::default();
-    // SAFETY: `menu` is a live menu, the labels are static NUL-terminated strings (or null for
-    // separators), `pt` is a valid out-pointer and `hwnd` is our tray window.
+    // SAFETY: `menu` is a live menu, `pt` is a valid out-pointer and `hwnd` is our tray window.
     let cmd = unsafe {
-        for (flags, id, label) in items {
-            let _ = AppendMenuW(*menu, flags, id, label);
-        }
         let _ = GetCursorPos(&mut pt);
         // Required so the menu closes when clicking elsewhere.
         let _ = SetForegroundWindow(hwnd);
         TrackPopupMenu(*menu, TPM_RETURNCMD | TPM_RIGHTBUTTON, pt.x, pt.y, None, hwnd, None)
     };
-    cmd.0 as usize
+    match items.get((cmd.0 as usize).checked_sub(1)?)? {
+        TrayItem::Entry { event, .. } => Some(*event),
+        TrayItem::Separator => None,
+    }
 }
 
 unsafe extern "system" fn tray_wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
@@ -95,13 +105,11 @@ unsafe extern "system" fn tray_wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lpa
     if msg == WM_TRAY {
         match (lparam.0 & 0xFFFF) as u32 {
             WM_LBUTTONUP => emit(Event::TrayOpen),
-            WM_RBUTTONUP => match track_menu(hwnd) {
-                MENU_OPEN => emit(Event::TrayOpen),
-                MENU_PAUSE_REMAP => emit(Event::TrayToggleRemap),
-                MENU_PAUSE_CLIP => emit(Event::TrayToggleClip),
-                MENU_QUIT => emit(Event::TrayQuit),
-                _ => {}
-            },
+            WM_RBUTTONUP => {
+                if let Some(ev) = track_menu(hwnd) {
+                    emit(ev);
+                }
+            }
             _ => {}
         }
         return LRESULT(0);

@@ -1,5 +1,5 @@
 use super::text::strings;
-use super::{State, with_state};
+use super::{Capture, State, with_state};
 use crate::model::{Data, RENDERERS};
 use crate::{MainWindow, SettingsTab, clipboard, platform};
 use slint::ComponentHandle;
@@ -17,14 +17,28 @@ pub fn setup(w: &MainWindow) {
             c.set_hk_changed(s.draft_hotkeys != s.data.settings.hotkeys);
         });
     });
+    c.on_hk_capture(|i| {
+        with_state(|s| {
+            s.start_capture(Capture::Hotkey(i as usize));
+            s.settings_refresh();
+        });
+    });
+    c.on_hk_cancel_capture(|| {
+        with_state(|s| {
+            s.stop_capture();
+            s.settings_refresh();
+        });
+    });
     c.on_hk_apply(|| {
         with_state(|s| {
+            s.stop_capture();
             s.data.settings.hotkeys = s.draft_hotkeys.clone();
             s.apply_settings();
         });
     });
     c.on_hk_revert(|| {
         with_state(|s| {
+            s.stop_capture();
             s.draft_hotkeys = s.data.settings.hotkeys.clone();
             s.settings_refresh();
         });
@@ -34,7 +48,8 @@ pub fn setup(w: &MainWindow) {
             let w = s.win().clone_strong();
             let c = w.global::<SettingsTab>();
             let st = &mut s.data.settings;
-            st.paste_after_select = c.get_paste_after_select();
+            st.clip_paste = c.get_clip_paste();
+            st.snippet_paste = c.get_snippet_paste();
             st.record_files = c.get_record_files();
             st.hide_on_blur = c.get_hide_on_blur();
             // 0 = no limit; otherwise keep at least a few.
@@ -114,7 +129,12 @@ impl State {
         c.set_hk_snippets(self.draft_hotkeys.snippets.as_str().into());
         c.set_hk_new_note(self.draft_hotkeys.new_note.as_str().into());
         c.set_hk_changed(self.draft_hotkeys != st.hotkeys);
-        c.set_paste_after_select(st.paste_after_select);
+        c.set_hk_capturing(match self.capture {
+            Some(Capture::Hotkey(i)) => i as i32,
+            _ => -1,
+        });
+        c.set_clip_paste(st.clip_paste);
+        c.set_snippet_paste(st.snippet_paste);
         c.set_record_files(st.record_files);
         c.set_hide_on_blur(st.hide_on_blur);
         c.set_history_limit(st.history_limit as i32);

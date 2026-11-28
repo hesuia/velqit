@@ -1,10 +1,10 @@
 //! Single instance and launch requests. The first velqit binds an abstract Unix socket (per
 //! user, gone with the process, so no stale file); a later launch connects to it, passes on
-//! what it was asked to do and exits. With no global hotkeys yet, this is how the window is
-//! opened: run `velqit` again, or bind `velqit --action clipboard|snippets|new-note` to a
-//! shortcut in the desktop environment.
+//! what it was asked to do and exits. Besides the hotkeys (which need keyboard access), this
+//! opens the window: run `velqit` again, or bind `velqit --action clipboard|snippets|new-note`
+//! to a shortcut in the desktop environment.
 
-use super::Notify;
+use crate::platform::common::{Notifier, lock};
 use crate::platform::{Event, HotkeyAction};
 use std::io::{Read, Write};
 use std::os::linux::net::SocketAddrExt;
@@ -45,7 +45,7 @@ pub fn ensure_single_instance() -> bool {
         Ok(listener) => {
             // A plain start stays hidden; only an explicit `--action` opens something.
             let first = (request != "open").then(|| to_event(&request)).flatten();
-            *PENDING.lock().unwrap_or_else(|e| e.into_inner()) = Some((listener, first));
+            *lock(&PENDING) = Some((listener, first));
             true
         }
         Err(_) => {
@@ -60,10 +60,10 @@ pub fn ensure_single_instance() -> bool {
 }
 
 /// Emits the startup request and serves later launches on a background thread.
-pub fn serve(notify: Notify) {
-    let Some((listener, first)) = PENDING.lock().unwrap_or_else(|e| e.into_inner()).take() else { return };
+pub fn serve(notifier: Notifier) {
+    let Some((listener, first)) = lock(&PENDING).take() else { return };
     if let Some(ev) = first {
-        notify(ev);
+        notifier.send(ev);
     }
     let _ = std::thread::Builder::new().name("velqit-instance".into()).spawn(move || {
         for mut stream in listener.incoming().flatten() {
@@ -72,7 +72,7 @@ pub fn serve(notify: Notify) {
             // Requests are a few bytes; the cap keeps a misbehaving client from growing the buffer.
             let _ = (&mut stream).take(64).read_to_end(&mut buf);
             if let Some(ev) = to_event(&String::from_utf8_lossy(&buf)) {
-                notify(ev);
+                notifier.send(ev);
             }
         }
     });

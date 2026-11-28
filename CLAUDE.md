@@ -4,7 +4,7 @@ velqit: clipboard history, snippets, notes and key remapping in one tray app (Ru
 
 ## Commands
 
-**After cloning, run `scripts/apply-slint-patch.sh` once.** It downloads `i-slint-core` into `vendor/` (untracked) and applies `patches/i-slint-core-1.18.1.patch` (IME composition drawing; TAB drawn as ~4 spaces instead of the missing-glyph box); `Cargo.toml` points `[patch.crates-io]` at it. Re-run it when bumping slint, and update the version/patch in the script.
+**After cloning, run `scripts/apply-slint-patch.sh` once.** It downloads `i-slint-core` into `vendor/` (untracked) and applies `patches/i-slint-core-1.19.0.patch` (IME composition drawn as underlines instead of the selection colour; TAB drawn as ~4 spaces instead of the missing-glyph box; named fallback fonts such as Cambria Math / Segoe UI Symbol for symbols parley's per-script fallback misses, e.g. 𝐸); `Cargo.toml` points `[patch.crates-io]` at it. To bump slint: change the `~x.y` pins in `Cargo.toml` and `VER` in the script, port the patch (regenerate it with `diff -ruN` against the pristine crate) and re-run the script.
 
 Development happens in WSL; the Windows build is cross-compiled and run on the Windows host.
 
@@ -18,15 +18,17 @@ Development happens in WSL; the Windows build is cross-compiled and run on the W
 
 **Platform layer** (`src/platform/`)
 - `mod.rs` defines `Event`, `HotkeyAction` and `Waker`, and re-exports an explicit list of items from the active backend (`windows/`, `linux/` or `other.rs`). Both backends must provide exactly those items, including the `AUTOSTART_SUPPORTED` constant and `clipboard_idle_poll()`; app code never uses `cfg!(windows)`.
+- `common.rs` holds what both native backends share, so they behave the same: `Notifier` (queue an event + wake the UI), `lock`, hotkey parsing (`parse_hotkeys`), the tray menu (`tray_menu`), `take_finished` for the key capture, `Rect` and the main window title. Put new cross-backend logic there instead of writing it twice.
 - `windows/` owns one thread (`mod.rs`) with the low-level keyboard hook (`hook.rs`), `RegisterHotKey` (`hotkey.rs`) and the tray window (`tray.rs`). `window.rs` (drag, raise, foreground tracking, raw-input fix), `clipboard_owner.rs` and `autostart.rs` hold the rest.
-- `linux/` is the Linux backend (remap + hotkeys via evdev/uinput, tray, single instance, autostart, and X11-only paste / window tracking in `x11.rs`; keep all Linux-specific code here). `other.rs` is the all-stub fallback for any other OS.
+- `linux/` is the Linux backend (remap + hotkeys via evdev/uinput, VK <-> evdev table in `keymap.rs`, tray, single instance, autostart, and X11-only paste / window tracking in `x11.rs`; keep all Linux-specific code here). `other.rs` is the all-stub fallback for any other OS.
 - `src/remap.rs` is the OS-independent remap engine (pure state machine, unit-tested). Platform code only feeds it key events and sends back the returned `Action`s. Add remap behavior and tests here, not in the backend.
 - `src/keys.rs` key names use Windows virtual-key codes; other backends must translate.
 
 **Rust app** (`src/app/`)
 - `mod.rs` has `State` (all UI state, in a thread-local reached via `with_state`), the event pump and window lifecycle.
-- One `*_tab.rs` per tab with `setup` (registers callbacks once) and `*_refresh` (pushes data into the globals).
-- `markdown.rs` turns note text into preview blocks; `text.rs` has formatting helpers.
+- One `*_tab.rs` per tab with `setup` (registers callbacks once), `*_refresh` (pushes data into the globals) and the tab's own state struct (`ClipView`, `SnipView`, `NoteView`, `RemapView`, held in `State` as `clip` / `snip` / `note` / `remap`). App-wide state stays directly in `State`.
+- `markdown.rs` turns note text into preview blocks; `text.rs` has formatting and list helpers (`step`, `header`, ...).
+- Outside `app/`: `model.rs` (data types, JSON files, backups; note/snippet edits go through its helpers such as `Note::set_text`), `search.rs` (search tokens and `ClipFilter`), `time.rs` (timestamps and their display), `history.rs` (SQLite history).
 - Background threads (platform, clipboard watcher) never touch the UI; they queue work and call a `Waker`, which does `invoke_from_event_loop(pump)`.
 - No window exists until the first hotkey / tray action (keeps a hidden tray app small). Startup never opens a window. Debug aids (these do open one at startup): `--tab N`, `--open-note`.
 

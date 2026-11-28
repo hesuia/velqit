@@ -4,37 +4,15 @@
 //! sees remapped keys on Windows. A matched key press is swallowed together with its repeats
 //! and release; the modifiers have already gone out and are released normally.
 
-use super::super::HotkeyAction;
-use crate::keys::{self, Mods};
+use crate::keys::Mods;
+use crate::platform::HotkeyAction;
+use crate::platform::common::Hotkey;
 
 /// Evdev codes of the left and right modifier keys.
 const CTRL: [u16; 2] = [29, 97];
 const SHIFT: [u16; 2] = [42, 54];
 const ALT: [u16; 2] = [56, 100];
 const META: [u16; 2] = [125, 126];
-
-#[derive(Clone, Debug)]
-pub struct Hotkey {
-    mods: Mods,
-    vk: u16,
-    action: HotkeyAction,
-}
-
-/// Parses the configured hotkeys; empty ones are skipped, invalid ones reported.
-pub fn parse(wanted: &[(HotkeyAction, &str)]) -> (Vec<Hotkey>, Vec<String>) {
-    let mut out = Vec::new();
-    let mut errors = Vec::new();
-    for &(action, text) in wanted {
-        if text.trim().is_empty() {
-            continue;
-        }
-        match keys::parse_hotkey(text) {
-            Ok((mods, vk)) => out.push(Hotkey { mods, vk, action }),
-            Err(e) => errors.push(e),
-        }
-    }
-    (out, errors)
-}
 
 /// Tracks what has been emitted so far: which keys are down (for the modifier state) and which
 /// presses were swallowed as hotkeys (so their repeats and releases are swallowed as well).
@@ -96,10 +74,8 @@ mod tests {
     const KEY_V: u16 = 47;
 
     fn hotkeys() -> Vec<Hotkey> {
-        let (h, errors) = parse(&[(HotkeyAction::Clipboard, "Ctrl+Alt+V"), (HotkeyAction::Snippets, ""), (HotkeyAction::NewNote, "V")]);
-        assert_eq!(h.len(), 1);
-        assert_eq!(errors.len(), 1);
-        h
+        let mods = Mods { ctrl: true, alt: true, ..Default::default() };
+        vec![Hotkey { action: HotkeyAction::Clipboard, mods, vk: 0x56, text: "Ctrl+Alt+V".into() }]
     }
 
     #[test]

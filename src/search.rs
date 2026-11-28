@@ -4,7 +4,7 @@
 //! Bare tokens without brackets (`type:url`) are understood too. A backslash makes the next
 //! `[`, `]` or `\` ordinary text: `\[type:url\]` searches for that literal text.
 
-use crate::model::{Period, TypeSel};
+use crate::model::{ClipEntry, ClipKind, Period};
 
 /// A recognised filter.
 #[derive(Clone, Debug, PartialEq)]
@@ -185,11 +185,96 @@ pub fn complete(query: &str, token: &str) -> String {
     if token.ends_with(':') { format!("{head}[{token}") } else { format!("{head}[{token}] ") }
 }
 
+/// What an entry has to be: a stored kind, or a kind of text detected from its content.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum TypeSel {
+    Kind(ClipKind),
+    Content(crate::content::Content),
+}
+
+impl TypeSel {
+    pub(crate) fn matches(self, e: &ClipEntry) -> bool {
+        match self {
+            TypeSel::Kind(k) => e.kind == k,
+            TypeSel::Content(c) => e.kind == ClipKind::Text && c.detect(&e.text),
+        }
+    }
+
+    /// The value of a `type:` search token.
+    pub(crate) fn from_token(v: &str) -> Option<Self> {
+        use crate::content::Content as C;
+        Some(match v {
+            "text" => TypeSel::Kind(ClipKind::Text),
+            "file" | "files" => TypeSel::Kind(ClipKind::Files),
+            "url" => TypeSel::Content(C::Url),
+            "mail" | "email" => TypeSel::Content(C::Email),
+            "color" | "colour" => TypeSel::Content(C::Color),
+            "path" => TypeSel::Content(C::Path),
+            "ip" => TypeSel::Content(C::Ip),
+            "num" | "number" => TypeSel::Content(C::Number),
+            _ => return None,
+        })
+    }
+}
+
+/// Which history entries to show. The search text may contain tokens that narrow the list
+/// further, see [`crate::search`].
+#[derive(Clone, Default, PartialEq, Debug)]
+pub struct ClipFilter {
+    /// Matched case-insensitively against the text and the source window title.
+    pub query: String,
+}
+
+impl ClipFilter {
+    /// Parses the query once and returns a predicate for the entries to show.
+    pub fn matcher(&self, now: u64) -> impl Fn(&ClipEntry) -> bool {
+        let p = Parsed::new(&self.query);
+        let since = p.period.since(now);
+        move |e| {
+            if p.ty.is_some_and(|t| !t.matches(e))
+                || p.app.as_ref().is_some_and(|a| !e.source.app.to_lowercase().contains(a.as_str()))
+                || e.time < since
+                || (p.pinned && !e.pinned)
+                || (p.edited && e.edited.is_none())
+            {
+                return false;
+            }
+            p.text.is_empty() || e.text.to_lowercase().contains(&p.text) || e.source.title.to_lowercase().contains(&p.text)
+        }
+    }
+
+    /// The part of the query SQL can check, to narrow what [`matcher`](Self::matcher) has to look at.
+    pub fn sql(&self, now: u64) -> crate::history::Query {
+        let p = Parsed::new(&self.query);
+        let chars = p.text.chars().count();
+        let indexed = chars == 0 || chars >= crate::history::FTS_MIN_CHARS;
+        crate::history::Query {
+            kind: match p.ty {
+                Some(TypeSel::Kind(k)) => Some(k),
+                Some(TypeSel::Content(_)) => Some(ClipKind::Text),
+                None => None,
+            },
+            app: p.app,
+            since: p.period.since(now),
+            pinned: p.pinned,
+            edited: p.edited,
+            exact: indexed && !matches!(p.ty, Some(TypeSel::Content(_))),
+            text: if indexed { p.text } else { String::new() },
+        }
+    }
+
+    #[cfg(test)]
+    pub fn matches(&self, e: &ClipEntry, now: u64) -> bool {
+        self.matcher(now)(e)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::content::Content;
-    use crate::model::ClipKind;
+    use crate::model::Source;
+    use crate::time::now;
 
     #[test]
     fn parses_tokens_and_text() {
@@ -242,5 +327,32 @@ mod tests {
         assert_eq!(complete("foo [ty", "type:"), "foo [type:");
         assert_eq!(complete("foo [type:u", "type:url"), "foo [type:url] ");
         assert_eq!(complete("[", "app:my app.exe"), "[app:my app.exe] ");
+    }
+
+    #[test]
+    fn filter_matches_metadata() {
+        let t = now();
+        let mut a = ClipEntry::new(ClipKind::Text, "Hello".into(), Source::new("chrome.exe", "Docs - Chrome"));
+        a.time = t;
+        let mut b = ClipEntry::new(ClipKind::Files, "C:\\x".into(), Source::default());
+        b.time = t - 10 * 86400;
+        b.pinned = true;
+        let f = |f: ClipFilter| [&a, &b].iter().map(|e| f.matches(e, t)).collect::<Vec<_>>();
+        let q = |q: &str| ClipFilter { query: q.into() };
+        assert_eq!(f(ClipFilter::default()), [true, true]);
+        assert_eq!(f(q("docs")), [true, false]);
+        assert_eq!(f(q("type:file")), [false, true]);
+        assert_eq!(f(q("type:file docs")), [false, false]);
+        assert_eq!(f(q("app:chrome")), [true, false]);
+        assert_eq!(f(q("APP:Chrome.exe")), [true, false]);
+        assert_eq!(f(q("in:week")), [true, false]);
+        assert_eq!(f(q("is:pin")), [false, true]);
+        assert_eq!(f(q("is:edited")), [false, false]);
+        // Unknown tokens are plain text.
+        assert_eq!(f(q("type:bogus")), [false, false]);
+        let mut u = ClipEntry::new(ClipKind::Text, "https://example.com".into(), Source::default());
+        u.time = t;
+        let url = q("type:url");
+        assert_eq!([&a, &b, &u].map(|e| url.matches(e, t)), [false, false, true]);
     }
 }

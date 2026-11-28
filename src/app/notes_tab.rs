@@ -1,18 +1,31 @@
-use super::text::{model_of, note_title, strings};
+use super::note_window::NoteWin;
+use super::text::{header, model_of, note_title, step, strings};
 use super::{State, with_state};
-use crate::model::{self, Period, Source};
+use crate::model::{Period, Source};
+use crate::time;
 use crate::{ListItem, MainWindow, Notes};
 use slint::ComponentHandle;
+
+/// State of the notes tab and the note windows.
+#[derive(Default)]
+pub struct NoteView {
+    pub period: Period,
+    /// Id of the opened note.
+    pub sel: Option<u64>,
+    /// For each list row, the note id (`None` for section headers).
+    pub rows: Vec<Option<u64>>,
+    pub wins: Vec<NoteWin>,
+}
 
 pub fn setup(w: &MainWindow) {
     let c = w.global::<Notes>();
     c.set_period_options(strings(Period::ALL.map(Period::label)));
     c.on_nav(|d| {
         with_state(|s| {
-            let ids: Vec<u64> = s.note_rows.iter().flatten().copied().collect();
-            let Some(pos) = s.note_sel.and_then(|id| ids.iter().position(|&i| i == id)) else { return };
-            let pos = if d < 0 { pos.saturating_sub(1) } else { (pos + 1).min(ids.len() - 1) };
-            s.note_sel = Some(ids[pos]);
+            let ids: Vec<u64> = s.note.rows.iter().flatten().copied().collect();
+            let Some(pos) = s.note.sel.and_then(|id| ids.iter().position(|&i| i == id)) else { return };
+            let pos = step(pos, d, ids.len());
+            s.note.sel = Some(ids[pos]);
             s.confirm_key += 1;
             s.notes_refresh(true);
         });
@@ -22,8 +35,8 @@ pub fn setup(w: &MainWindow) {
     });
     c.on_row_clicked(|row| {
         with_state(|s| {
-            if let Some(id) = s.note_rows.get(row as usize).copied().flatten() {
-                s.note_sel = Some(id);
+            if let Some(id) = s.note.rows.get(row as usize).copied().flatten() {
+                s.note.sel = Some(id);
                 s.confirm_key += 1;
                 s.notes_refresh(true);
             }
@@ -34,7 +47,7 @@ pub fn setup(w: &MainWindow) {
     });
     c.on_period_changed(|i| {
         with_state(|s| {
-            s.note_period = Period::ALL.get(i as usize).copied().unwrap_or(Period::All);
+            s.note.period = Period::ALL.get(i as usize).copied().unwrap_or(Period::All);
             s.notes_refresh(false);
         });
     });
@@ -49,32 +62,28 @@ pub fn setup(w: &MainWindow) {
     });
     c.on_open_window(|| {
         with_state(|s| {
-            if let Some(id) = s.note_sel {
+            if let Some(id) = s.note.sel {
                 s.open_note_window(id);
             }
         });
     });
     c.on_toggle_pin(|| {
         with_state(|s| {
-            if let Some(n) = s.note_sel.and_then(|id| s.data.notes.iter_mut().find(|n| n.id == id)) {
-                n.pinned = !n.pinned;
-                n.updated = model::now();
-                s.dirty = true;
-                s.notes_refresh(false);
-                s.sync_note_windows();
+            if let Some(id) = s.note.sel {
+                s.toggle_note_pin(id);
             }
         });
     });
     c.on_copy_body(|| {
         with_state(|s| {
-            if let Some(id) = s.note_sel {
+            if let Some(id) = s.note.sel {
                 s.copy_note(id);
             }
         });
     });
     c.on_delete_note(|| {
         with_state(|s| {
-            if let Some(id) = s.note_sel {
+            if let Some(id) = s.note.sel {
                 s.delete_note(id);
             }
         });
@@ -84,8 +93,8 @@ pub fn setup(w: &MainWindow) {
 impl State {
     pub fn delete_note(&mut self, id: u64) {
         self.data.notes.retain(|n| n.id != id);
-        if self.note_sel == Some(id) {
-            self.note_sel = None;
+        if self.note.sel == Some(id) {
+            self.note.sel = None;
         }
         self.dirty = true;
         self.sync_note_windows();
@@ -102,17 +111,13 @@ impl State {
     fn note_edited(&mut self) {
         let c = self.win().global::<Notes>();
         let (title, body) = (c.get_title().to_string(), c.get_body().to_string());
-        let Some(n) = self.note_sel.and_then(|id| self.data.notes.iter_mut().find(|n| n.id == id)) else { return };
-        if n.title != title || n.body != body {
-            n.title = title;
-            n.body = body;
-            n.updated = model::now();
+        let Some(id) = self.note.sel else { return };
+        if self.data.note_mut(id).is_some_and(|n| n.set_text(title, body)) {
             self.dirty = true;
-        } else {
-            return;
+            // The editor fields already hold the text; reloading them would move the cursor.
+            self.notes_refresh(false);
+            self.sync_note_windows();
         }
-        self.notes_refresh(false);
-        self.sync_note_windows();
     }
 
     /// Rebuilds the list; with `load` also copies the open note into the editor fields.
@@ -122,19 +127,18 @@ impl State {
         let has_notes = !self.data.notes.is_empty();
         self.data.notes.sort_by(|a, b| b.pinned.cmp(&a.pinned).then(b.updated.cmp(&a.updated)));
         // Always have a note open, so the right side is never blank.
-        if self.note_sel.is_none_or(|id| !self.data.notes.iter().any(|n| n.id == id)) {
-            self.note_sel = self.data.notes.first().map(|n| n.id);
+        if self.note.sel.is_none_or(|id| self.data.note(id).is_none()) {
+            self.note.sel = self.data.notes.first().map(|n| n.id);
         }
         let q = self.win().global::<Notes>().get_search().trim().to_lowercase();
-        let since = self.note_period.since(model::now());
-        let sel = self.note_sel;
+        let since = self.note.period.since(time::now());
+        let sel = self.note.sel;
         let visible = |n: &&crate::model::Note| {
             // Keep the open note listed even when it stops matching while being edited.
             sel == Some(n.id) || (n.updated >= since && (q.is_empty() || n.title.to_lowercase().contains(&q) || n.body.to_lowercase().contains(&q)))
         };
         let notes: Vec<&crate::model::Note> = self.data.notes.iter().filter(visible).collect();
         let any_pinned = notes.first().is_some_and(|n| n.pinned);
-        let header = |t: &str| ListItem { text: t.into(), meta: "".into(), star: -1, header: true };
         let mut rows = Vec::new();
         let mut map = Vec::new();
         let mut sel_row = -1;
@@ -149,12 +153,12 @@ impl State {
             if sel == Some(n.id) {
                 sel_row = rows.len() as i32;
             }
-            rows.push(ListItem { text: note_title(n).into(), meta: model::ago(n.updated).into(), star: -1, header: false });
+            rows.push(ListItem { text: note_title(n).into(), meta: time::ago(n.updated).into(), star: -1, pinned: n.pinned, header: false });
             map.push(Some(n.id));
         }
-        self.note_rows = map;
-        let period_index = Period::ALL.iter().position(|&p| p == self.note_period).unwrap_or(0) as i32;
-        let current = self.note_sel.and_then(|id| self.data.notes.iter().find(|n| n.id == id));
+        self.note.rows = map;
+        let period_index = Period::ALL.iter().position(|&p| p == self.note.period).unwrap_or(0) as i32;
+        let current = self.note.sel.and_then(|id| self.data.note(id));
         let c = self.win().global::<Notes>();
         c.set_rows(model_of(rows));
         c.set_selected(sel_row);
@@ -167,12 +171,12 @@ impl State {
             c.set_has_detail(false);
             return;
         };
-        let mut meta = format!("作成 {} ・ 更新 {}（{}）", model::datetime(n.created), model::datetime(n.updated), model::ago(n.updated));
+        let mut meta = format!("作成 {} ・ 更新 {}（{}）", time::datetime(n.created), time::datetime(n.updated), time::ago(n.updated));
         if !n.source.is_empty() {
             meta.push_str(&format!(" ・ 由来: {}", n.source.describe()));
         }
         let warn = if expire > 0 && !n.pinned {
-            format!("このまま更新しないと {} に自動削除されます", model::datetime(n.updated + expire as u64 * 86400))
+            format!("このまま更新しないと {} に自動削除されます", time::datetime(n.updated + expire as u64 * 86400))
         } else {
             String::new()
         };

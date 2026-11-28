@@ -1,5 +1,5 @@
 import { Palette } from "std-widgets.slint";
-import { Shell, Hint, KeyCap, Dim, Chip } from "common.slint";
+import { Shell, Hint, KeyCap, Dim, Chip, Tone } from "common.slint";
 import { ClipboardTab, Clip } from "clipboard_tab.slint";
 import { SnippetsTab, Snip } from "snippets_tab.slint";
 import { NotesTab, Notes } from "notes_tab.slint";
@@ -30,6 +30,7 @@ component TabButton inherits Rectangle {
 
 export component MainWindow inherits Window {
     title: "velqit";
+    icon: @image-url("../assets/icon-64.png");
     no-frame: true;
     default-font-family: "Yu Gothic UI";
     default-font-size: 13px;
@@ -134,7 +135,7 @@ export component MainWindow inherits Window {
                 Chip { text: Shell.clip-paused ? "クリップボード履歴: 一時停止中" : "クリップボード履歴: 記録中"; checked: Shell.clip-paused; clicked => { Shell.toggle-clip-pause(); } }
             }
             if Shell.errors != "" || Shell.status != "" || Shell.hints.length > 0: Rectangle { height: 1px; background: Palette.border; }
-            if Shell.errors != "": Text { text: Shell.errors; color: #e06c68; wrap: word-wrap; }
+            if Shell.errors != "": Text { text: Shell.errors; color: Tone.danger; wrap: word-wrap; }
             if Shell.status != "": HorizontalLayout {
                 spacing: 6px;
                 Rectangle {

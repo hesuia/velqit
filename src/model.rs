@@ -4,14 +4,11 @@
 //! machines (git, chezmoi, ...) independently: `settings.json`, `snippets.json` and `notes.json`
 //! can be shared; `local.json` (machine-specific settings) and `history.db` cannot.
 
+use crate::time::{datetime, now, stamp};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
-use std::time::{SystemTime, UNIX_EPOCH};
-
-pub fn now() -> u64 {
-    SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
-}
+use std::time::UNIX_EPOCH;
 
 #[derive(Clone, Copy, Default, PartialEq, Eq, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -144,6 +141,21 @@ impl Snippet {
         let t = now();
         Self { name, body, created: t, updated: t, last_used: 0, uses: 0, source }
     }
+
+    /// Sets name and body as edited; returns true (and bumps `updated`) if anything changed.
+    pub fn set_text(&mut self, name: String, body: String) -> bool {
+        if self.name == name && self.body == body {
+            return false;
+        }
+        (self.name, self.body, self.updated) = (name, body, now());
+        true
+    }
+
+    /// Records a paste of this snippet.
+    pub fn mark_used(&mut self) {
+        self.last_used = now();
+        self.uses = self.uses.saturating_add(1);
+    }
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -158,6 +170,22 @@ pub struct Note {
     /// Set when the note was made from a history entry.
     #[serde(default, skip_serializing_if = "Source::is_empty")]
     pub source: Source,
+}
+
+impl Note {
+    /// Sets title and body as edited; returns true (and bumps `updated`) if anything changed.
+    pub fn set_text(&mut self, title: String, body: String) -> bool {
+        if self.title == title && self.body == body {
+            return false;
+        }
+        (self.title, self.body, self.updated) = (title, body, now());
+        true
+    }
+
+    pub fn toggle_pin(&mut self) {
+        self.pinned = !self.pinned;
+        self.updated = now();
+    }
 }
 
 /// Time range filter, relative to now.
@@ -196,94 +224,10 @@ impl Period {
     pub fn since(self, now: u64) -> u64 {
         match self {
             Period::All => 0,
-            Period::Today => local_midnight(now),
+            Period::Today => crate::time::local_midnight(now),
             Period::Week => now.saturating_sub(7 * 86400),
             Period::Month => now.saturating_sub(30 * 86400),
         }
-    }
-}
-
-/// What an entry has to be: a stored kind, or a kind of text detected from its content.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum TypeSel {
-    Kind(ClipKind),
-    Content(crate::content::Content),
-}
-
-impl TypeSel {
-    pub(crate) fn matches(self, e: &ClipEntry) -> bool {
-        match self {
-            TypeSel::Kind(k) => e.kind == k,
-            TypeSel::Content(c) => e.kind == ClipKind::Text && c.detect(&e.text),
-        }
-    }
-
-    /// The value of a `type:` search token.
-    pub(crate) fn from_token(v: &str) -> Option<Self> {
-        use crate::content::Content as C;
-        Some(match v {
-            "text" => TypeSel::Kind(ClipKind::Text),
-            "file" | "files" => TypeSel::Kind(ClipKind::Files),
-            "url" => TypeSel::Content(C::Url),
-            "mail" | "email" => TypeSel::Content(C::Email),
-            "color" | "colour" => TypeSel::Content(C::Color),
-            "path" => TypeSel::Content(C::Path),
-            "ip" => TypeSel::Content(C::Ip),
-            "num" | "number" => TypeSel::Content(C::Number),
-            _ => return None,
-        })
-    }
-}
-
-/// Which history entries to show. The search text may contain tokens that narrow the list
-/// further, see [`crate::search`].
-#[derive(Clone, Default, PartialEq, Debug)]
-pub struct ClipFilter {
-    /// Matched case-insensitively against the text and the source window title.
-    pub query: String,
-}
-
-impl ClipFilter {
-    /// Parses the query once and returns a predicate for the entries to show.
-    pub fn matcher(&self, now: u64) -> impl Fn(&ClipEntry) -> bool {
-        let p = crate::search::Parsed::new(&self.query);
-        let since = p.period.since(now);
-        move |e| {
-            if p.ty.is_some_and(|t| !t.matches(e))
-                || p.app.as_ref().is_some_and(|a| !e.source.app.to_lowercase().contains(a.as_str()))
-                || e.time < since
-                || (p.pinned && !e.pinned)
-                || (p.edited && e.edited.is_none())
-            {
-                return false;
-            }
-            p.text.is_empty() || e.text.to_lowercase().contains(&p.text) || e.source.title.to_lowercase().contains(&p.text)
-        }
-    }
-
-    /// The part of the query SQL can check, to narrow what [`matcher`](Self::matcher) has to look at.
-    pub fn sql(&self, now: u64) -> crate::history::Query {
-        let p = crate::search::Parsed::new(&self.query);
-        let chars = p.text.chars().count();
-        let indexed = chars == 0 || chars >= crate::history::FTS_MIN_CHARS;
-        crate::history::Query {
-            kind: match p.ty {
-                Some(TypeSel::Kind(k)) => Some(k),
-                Some(TypeSel::Content(_)) => Some(ClipKind::Text),
-                None => None,
-            },
-            app: p.app,
-            since: p.period.since(now),
-            pinned: p.pinned,
-            edited: p.edited,
-            exact: indexed && !matches!(p.ty, Some(TypeSel::Content(_))),
-            text: if indexed { p.text } else { String::new() },
-        }
-    }
-
-    #[cfg(test)]
-    pub fn matches(&self, e: &ClipEntry, now: u64) -> bool {
-        self.matcher(now)(e)
     }
 }
 
@@ -302,6 +246,27 @@ pub struct Hotkeys {
     pub new_note: String,
 }
 
+impl Hotkeys {
+    /// The hotkey text assigned to `action`.
+    pub fn get(&self, action: crate::platform::HotkeyAction) -> &str {
+        use crate::platform::HotkeyAction as A;
+        match action {
+            A::Clipboard => &self.clipboard,
+            A::Snippets => &self.snippets,
+            A::NewNote => &self.new_note,
+        }
+    }
+
+    pub fn get_mut(&mut self, action: crate::platform::HotkeyAction) -> &mut String {
+        use crate::platform::HotkeyAction as A;
+        match action {
+            A::Clipboard => &mut self.clipboard,
+            A::Snippets => &mut self.snippets,
+            A::NewNote => &mut self.new_note,
+        }
+    }
+}
+
 impl Default for Hotkeys {
     fn default() -> Self {
         Self { clipboard: "Ctrl+Alt+V".into(), snippets: "Ctrl+Alt+S".into(), new_note: "Ctrl+Alt+N".into() }
@@ -313,8 +278,11 @@ impl Default for Hotkeys {
 pub struct Settings {
     /// Unpinned history entries kept (0 = no limit).
     pub history_limit: usize,
-    /// Paste into the previously focused window after choosing an item.
-    pub paste_after_select: bool,
+    /// Enter / double click on a clipboard history item pastes it into the previous window
+    /// (otherwise it only copies).
+    pub clip_paste: bool,
+    /// Same for snippets.
+    pub snippet_paste: bool,
     /// Unpinned notes older than this are deleted (0 = keep forever).
     pub note_expire_days: u32,
     pub hotkeys: Hotkeys,
@@ -334,7 +302,8 @@ impl Default for Settings {
     fn default() -> Self {
         Self {
             history_limit: 0,
-            paste_after_select: true,
+            clip_paste: false,
+            snippet_paste: true,
             note_expire_days: 0,
             hotkeys: Hotkeys::default(),
             remaps: Vec::new(),
@@ -535,6 +504,19 @@ impl Data {
         Self::dir().join("export")
     }
 
+    pub fn note(&self, id: u64) -> Option<&Note> {
+        self.notes.iter().find(|n| n.id == id)
+    }
+
+    pub fn note_mut(&mut self, id: u64) -> Option<&mut Note> {
+        self.notes.iter_mut().find(|n| n.id == id)
+    }
+
+    /// An id no note has yet.
+    pub fn next_note_id(&self) -> u64 {
+        self.notes.iter().map(|n| n.id).max().unwrap_or(0) + 1
+    }
+
     /// No snippets, notes or remaps (the history is checked separately).
     pub fn is_empty(&self) -> bool {
         self.snippets.is_empty() && self.notes.is_empty() && self.settings.remaps.is_empty()
@@ -555,7 +537,7 @@ impl Data {
         }
         for mut n in other.notes {
             if !self.notes.iter().any(|x| x.title == n.title && x.body == n.body) {
-                n.id = self.notes.iter().map(|x| x.id).max().unwrap_or(0) + 1;
+                n.id = self.next_note_id();
                 self.notes.push(n);
             }
         }
@@ -652,47 +634,6 @@ fn fence(text: &str) -> String {
     format!("{ticks}\n{}\n{ticks}", text.trim_end())
 }
 
-/// `YYYYMMDD-HHMMSS` in UTC.
-pub fn stamp(t: u64) -> String {
-    chrono::DateTime::from_timestamp(t as i64, 0).unwrap_or_default().format("%Y%m%d-%H%M%S").to_string()
-}
-
-/// Local `YYYY-MM-DD HH:MM`, or "不明" for 0.
-pub fn datetime(t: u64) -> String {
-    use chrono::TimeZone;
-    match (t, chrono::Local.timestamp_opt(t as i64, 0).single()) {
-        (1.., Some(d)) => d.format("%Y-%m-%d %H:%M").to_string(),
-        _ => "不明".into(),
-    }
-}
-
-/// Start of the local day containing `t`.
-fn local_midnight(t: u64) -> u64 {
-    use chrono::TimeZone;
-    chrono::Local
-        .timestamp_opt(t as i64, 0)
-        .single()
-        .and_then(|d| d.date_naive().and_hms_opt(0, 0, 0))
-        .and_then(|m| chrono::Local.from_local_datetime(&m).earliest())
-        .map_or(t.saturating_sub(86400), |m| m.timestamp().max(0) as u64)
-}
-
-/// Short human-readable age like "3分前".
-pub fn ago(t: u64) -> String {
-    ago_from(t, now())
-}
-
-/// Like [`ago`], relative to `now` (taken once when formatting many rows).
-pub fn ago_from(t: u64, now: u64) -> String {
-    let d = now.saturating_sub(t);
-    match d {
-        0..60 => "たった今".into(),
-        60..3600 => format!("{}分前", d / 60),
-        3600..86400 => format!("{}時間前", d / 3600),
-        _ => format!("{}日前", d / 86400),
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -740,33 +681,6 @@ mod tests {
     }
 
     #[test]
-    fn filter_matches_metadata() {
-        let t = now();
-        let mut a = ClipEntry::new(ClipKind::Text, "Hello".into(), Source::new("chrome.exe", "Docs - Chrome"));
-        a.time = t;
-        let mut b = ClipEntry::new(ClipKind::Files, "C:\\x".into(), Source::default());
-        b.time = t - 10 * 86400;
-        b.pinned = true;
-        let f = |f: ClipFilter| [&a, &b].iter().map(|e| f.matches(e, t)).collect::<Vec<_>>();
-        let q = |q: &str| ClipFilter { query: q.into() };
-        assert_eq!(f(ClipFilter::default()), [true, true]);
-        assert_eq!(f(q("docs")), [true, false]);
-        assert_eq!(f(q("type:file")), [false, true]);
-        assert_eq!(f(q("type:file docs")), [false, false]);
-        assert_eq!(f(q("app:chrome")), [true, false]);
-        assert_eq!(f(q("APP:Chrome.exe")), [true, false]);
-        assert_eq!(f(q("in:week")), [true, false]);
-        assert_eq!(f(q("is:pin")), [false, true]);
-        assert_eq!(f(q("is:edited")), [false, false]);
-        // Unknown tokens are plain text.
-        assert_eq!(f(q("type:bogus")), [false, false]);
-        let mut u = ClipEntry::new(ClipKind::Text, "https://example.com".into(), Source::default());
-        u.time = t;
-        let url = q("type:url");
-        assert_eq!([&a, &b, &u].map(|e| url.matches(e, t)), [false, false, true]);
-    }
-
-    #[test]
     fn old_data_loads_and_normalizes() {
         let json = r#"{"history":[{"text":"a","time":50}],"snippets":[{"name":"n","body":"b"}]}"#;
         let mut d: Data = serde_json::from_str(json).unwrap();
@@ -807,12 +721,6 @@ mod tests {
         b.snippets.push(snip("t", "c"));
         a.merge(b);
         assert_eq!(a.snippets.len(), 2);
-    }
-
-    #[test]
-    fn stamp_formats_utc() {
-        assert_eq!(stamp(0), "19700101-000000");
-        assert_eq!(stamp(1_709_210_096), "20240229-123456");
     }
 
     #[test]

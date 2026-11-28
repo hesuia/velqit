@@ -4,7 +4,7 @@
 # Cargo.toml's [patch.crates-io] points at vendor/i-slint-core. vendor/ is not tracked.
 set -eu
 cd "$(dirname "$0")/.."
-VER=1.18.1
+VER=1.19.0
 patch_file="patches/i-slint-core-$VER.patch"
 [ -f "$patch_file" ] || { echo "missing $patch_file" >&2; exit 1; }
 tmp=$(mktemp -d)

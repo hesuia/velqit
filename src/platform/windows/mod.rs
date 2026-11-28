@@ -12,15 +12,14 @@ pub use autostart::{autostart_enabled, set_autostart};
 pub use clipboard_owner::{clipboard_is_sensitive, clipboard_source};
 pub use window::{begin_window_drag, foreground_is_own, initial_window_origin, raise_main_window};
 
-use super::{Event, HotkeyAction, Waker};
+use super::common::{Notifier, lock, parse_hotkeys, take_finished};
+use super::{Event, Waker};
 use crate::model::Settings;
-use crate::remap::Capture;
-use crate::remap::{Action, Engine};
-use crossbeam_channel::Sender;
-use hook::{CAPTURE, ENGINE, send};
-use hotkey::{HOTKEY_REPLY, WANTED_HOTKEYS};
+use crate::remap::{Action, Capture};
+use crossbeam_channel::{Receiver, Sender};
+use hook::{CAPTURE, send, with_engine};
 use std::sync::OnceLock;
-use std::sync::atomic::{AtomicIsize, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicIsize, Ordering};
 use std::time::Duration;
 use windows::Win32::Foundation::*;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
@@ -30,58 +29,76 @@ use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{Owned, w};
 
+/// Asks the platform thread to take the queued hotkey requests.
 const WM_APPLY_HOTKEYS: u32 = WM_APP + 1;
 
+/// The window that was in the foreground when a hotkey was pressed: where a paste goes.
 static PREV_WINDOW: AtomicIsize = AtomicIsize::new(0);
-static EVENTS: OnceLock<(Sender<Event>, Waker)> = OnceLock::new();
+/// Set once by `Platform::start`; the hooks and window procedures have no other way to reach it.
+static NOTIFIER: OnceLock<Notifier> = OnceLock::new();
 
-pub struct Platform {
-    thread_id: AtomicU32,
+/// Queues an event for the UI thread and wakes it.
+fn emit(ev: Event) {
+    if let Some(n) = NOTIFIER.get() {
+        n.send(ev);
+    }
 }
 
-pub(super) fn emit(ev: Event) {
-    if let Some((tx, wake)) = EVENTS.get() {
-        let _ = tx.send(ev);
-        wake();
+/// Wakes the UI thread without an event.
+fn wake() {
+    if let Some(n) = NOTIFIER.get() {
+        n.wake();
     }
+}
+
+pub struct Platform {
+    thread_id: u32,
+    hotkey_requests: Sender<hotkey::Request>,
 }
 
 impl Platform {
     /// Must be called on the main thread after the event loop has been created.
     pub fn start(wake: Waker, tx: Sender<Event>) -> Self {
-        let _ = EVENTS.set((tx, wake));
+        let _ = NOTIFIER.set(Notifier::new(tx, wake));
         window::unregister_raw_input();
+        let (requests_tx, requests_rx) = crossbeam_channel::unbounded();
         let (id_tx, id_rx) = std::sync::mpsc::channel();
-        std::thread::Builder::new().name("velqit-platform".into()).spawn(move || platform_thread(id_tx)).expect("spawn platform thread");
+        std::thread::Builder::new().name("velqit-platform".into()).spawn(move || platform_thread(id_tx, requests_rx)).expect("spawn platform thread");
         let thread_id = id_rx.recv().unwrap_or(0);
-        Platform { thread_id: AtomicU32::new(thread_id) }
+        Platform { thread_id, hotkey_requests: requests_tx }
+    }
+
+    /// Posts a message without pointers to the platform thread.
+    fn post(&self, msg: u32) {
+        // SAFETY: the message carries no pointers.
+        let _ = unsafe { PostThreadMessageW(self.thread_id, msg, WPARAM(0), LPARAM(0)) };
     }
 
     pub fn set_remap_paused(&self, paused: bool) {
-        hook::lock(&ENGINE).get_or_insert_with(Engine::new).set_paused(paused);
+        with_engine(|e| e.set_paused(paused));
     }
 
+    /// Applies hotkeys and remaps; returns human-readable errors.
     pub fn apply(&self, settings: &Settings) -> Vec<String> {
-        let mut errors = hook::lock(&ENGINE).get_or_insert_with(Engine::new).set_rules(&settings.remaps);
-
-        let hk = &settings.hotkeys;
-        *hook::lock(&WANTED_HOTKEYS) =
-            vec![(HotkeyAction::Clipboard, hk.clipboard.clone()), (HotkeyAction::Snippets, hk.snippets.clone()), (HotkeyAction::NewNote, hk.new_note.clone())];
-        // Hotkeys belong to the thread that registers them, so let the platform thread do it
-        // and wait briefly for its result.
-        let (tx, rx) = std::sync::mpsc::channel();
-        *hook::lock(&HOTKEY_REPLY) = Some(tx);
-        let tid = self.thread_id.load(Ordering::Relaxed);
-        // SAFETY: the message carries no pointers.
-        let _ = unsafe { PostThreadMessageW(tid, WM_APPLY_HOTKEYS, WPARAM(0), LPARAM(0)) };
-        // On timeout the hotkeys are still registered later; only their errors are not shown.
-        errors.extend(rx.recv_timeout(Duration::from_millis(250)).unwrap_or_default());
+        let mut errors = with_engine(|e| e.set_rules(&settings.remaps));
+        let (hotkeys, parse_errors) = parse_hotkeys(&settings.hotkeys);
+        errors.extend(parse_errors);
+        // Registered by the platform thread (hotkeys belong to their thread); wait briefly for
+        // its result. Requests are handled in order, so a late one cannot leave an older set.
+        let (reply, result) = crossbeam_channel::bounded(1);
+        if self.hotkey_requests.send(hotkey::Request { hotkeys, reply }).is_ok() {
+            self.post(WM_APPLY_HOTKEYS);
+            // On timeout the hotkeys are still registered later; only their errors are not shown.
+            errors.extend(result.recv_timeout(Duration::from_millis(250)).unwrap_or_default());
+        }
         errors
     }
 
-    /// Switches back to the window that was active before our hotkey, and sends Ctrl+V.
+    /// Switches back to the window that was active before our hotkey, and sends Ctrl+V (and
+    /// `cursor_back` times Left, to put the caret back inside pasted text).
     pub fn paste_to_previous(&self, cursor_back: usize) {
         let prev = PREV_WINDOW.load(Ordering::Relaxed);
+        let tap = |vk: u16| [Action::Temp(vk, true), Action::Temp(vk, false)];
         std::thread::spawn(move || {
             std::thread::sleep(Duration::from_millis(120));
             if prev != 0 {
@@ -89,12 +106,13 @@ impl Platform {
                 let _ = unsafe { SetForegroundWindow(HWND(prev as _)) };
                 std::thread::sleep(Duration::from_millis(80));
             }
-            let v = b'V' as u16;
-            send(&[Action::Temp(VK_LCONTROL.0, true), Action::Temp(v, true), Action::Temp(v, false), Action::Temp(VK_LCONTROL.0, false)]);
+            let ctrl = VK_LCONTROL.0;
+            let paste: Vec<Action> = [Action::Temp(ctrl, true)].into_iter().chain(tap(b'V' as u16)).chain([Action::Temp(ctrl, false)]).collect();
+            send(&paste);
             if cursor_back > 0 {
                 // Let the target finish pasting before the caret moves.
                 std::thread::sleep(Duration::from_millis(120));
-                let left: Vec<Action> = (0..cursor_back).flat_map(|_| [Action::Temp(VK_LEFT.0, true), Action::Temp(VK_LEFT.0, false)]).collect();
+                let left: Vec<Action> = (0..cursor_back).flat_map(|_| tap(VK_LEFT.0)).collect();
                 send(&left);
             }
         });
@@ -103,29 +121,24 @@ impl Platform {
     pub fn start_capture(&self) -> Result<(), String> {
         // Capture first, so no new output can start; then release the held ones, whose key-ups
         // the capture will swallow.
-        *hook::lock(&CAPTURE) = Some(Capture::default());
+        *lock(&CAPTURE) = Some(Capture::default());
         hook::release_all();
         Ok(())
     }
 
     pub fn cancel_capture(&self) {
-        *hook::lock(&CAPTURE) = None;
+        *lock(&CAPTURE) = None;
     }
 
     /// Returns the recorded keys once every captured key has been released.
     pub fn poll_capture(&self) -> Option<Vec<u16>> {
-        let mut cap = hook::lock(&CAPTURE);
-        if cap.as_ref().is_some_and(|c| c.done) {
-            return cap.take().map(|c| c.keys);
-        }
-        None
+        take_finished(&mut lock(&CAPTURE))
     }
 
     pub fn shutdown(&self) {
         hook::release_all();
         tray::remove_icon();
-        // SAFETY: the message carries no pointers.
-        let _ = unsafe { PostThreadMessageW(self.thread_id.load(Ordering::Relaxed), WM_QUIT, WPARAM(0), LPARAM(0)) };
+        self.post(WM_QUIT);
     }
 }
 
@@ -154,7 +167,7 @@ pub fn window_created() {
 
 /// Body of the platform thread: installs the hooks and the tray window, then runs the message loop
 /// that serves them until `WM_QUIT`.
-fn platform_thread(id_tx: std::sync::mpsc::Sender<u32>) {
+fn platform_thread(id_tx: std::sync::mpsc::Sender<u32>, hotkey_requests: Receiver<hotkey::Request>) {
     // Make sure the thread has a message queue before anyone posts to it.
     let mut msg = MSG::default();
     // SAFETY: `msg` is a valid out-pointer.
@@ -163,8 +176,8 @@ fn platform_thread(id_tx: std::sync::mpsc::Sender<u32>) {
     let _ = id_tx.send(unsafe { GetCurrentThreadId() });
 
     // SAFETY: `keyboard_hook` has the HOOKPROC signature and lives for the whole program, and the
-    // module handle is our own exe; the hook
-    // is owned here and removed once, by `Owned`, when this thread ends.
+    // module handle is our own exe; the hook is owned here and removed once, by `Owned`, when
+    // this thread ends.
     let _hook =
         unsafe { SetWindowsHookExW(WH_KEYBOARD_LL, Some(hook::keyboard_hook), GetModuleHandleW(None).ok().map(HINSTANCE::from), 0).map(|h| Owned::new(h)) };
     if let Err(e) = &_hook {
@@ -177,22 +190,23 @@ fn platform_thread(id_tx: std::sync::mpsc::Sender<u32>) {
         Owned::new(SetWinEventHook(EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND, None, Some(window::foreground_changed), 0, 0, WINEVENT_OUTOFCONTEXT))
     };
     let _tray = tray::create_tray();
-    let mut registered = Vec::new();
+    let mut registered = hotkey::Registered::default();
 
     // GetMessageW returns -1 on error, which `as_bool` would treat as a message.
     // SAFETY: `msg` is a valid out-pointer.
     while unsafe { GetMessageW(&mut msg, None, 0, 0) }.0 > 0 {
         match msg.message {
             WM_HOTKEY => {
-                PREV_WINDOW.store(window::foreground_window().0 as isize, Ordering::Relaxed);
-                let action = match msg.wParam.0 {
-                    1 => HotkeyAction::Clipboard,
-                    2 => HotkeyAction::Snippets,
-                    _ => HotkeyAction::NewNote,
-                };
-                emit(Event::Hotkey(action));
+                if let Some(action) = hotkey::action(msg.wParam.0) {
+                    PREV_WINDOW.store(window::foreground_window().0 as isize, Ordering::Relaxed);
+                    emit(Event::Hotkey(action));
+                }
             }
-            WM_APPLY_HOTKEYS => hotkey::register_hotkeys(&mut registered),
+            WM_APPLY_HOTKEYS => {
+                for request in hotkey_requests.try_iter() {
+                    let _ = request.reply.send(registered.replace(&request.hotkeys));
+                }
+            }
             // SAFETY: `msg` was just filled in by GetMessageW.
             _ => unsafe {
                 let _ = TranslateMessage(&msg);

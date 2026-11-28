@@ -1,8 +1,9 @@
-use super::text::{model_of, one_line, strings, truncate};
+use super::text::{header, model_of, one_line, step, strings, truncate};
 use super::{State, Tab, with_state};
 use crate::history::{self, ClipId};
-use crate::model::{self, ClipEntry, ClipKind, Snippet};
-use crate::search;
+use crate::model::{ClipEntry, ClipKind, Snippet};
+use crate::search::{self, ClipFilter};
+use crate::time;
 use crate::{Clip, KV, ListItem, MainWindow};
 use slint::ComponentHandle;
 
@@ -39,75 +40,83 @@ fn token_candidates(apps: Vec<(String, usize)>) -> Vec<(String, String)> {
         .collect()
 }
 
+/// State of the clipboard tab.
+#[derive(Default)]
+pub struct ClipView {
+    pub filter: ClipFilter,
+    /// Ids of the entries shown, in order, and the cursor into that list.
+    pub items: Vec<ClipId>,
+    pub sel: usize,
+    /// For each list row, its index in `items` (`None` for section headers).
+    pub rows: Vec<Option<usize>>,
+    /// Search tokens offered for completion, the highlighted one, and whether Esc dismissed them.
+    pub sugg: Vec<String>,
+    pub sugg_sel: usize,
+    pub sugg_off: bool,
+    /// The entry being edited.
+    pub edit: Option<ClipId>,
+    /// Entry the cursor should stay on through the next refresh (set while new history arrives).
+    pub follow: Option<ClipId>,
+}
+
 pub fn setup(w: &MainWindow) {
     let c = w.global::<Clip>();
     c.on_nav(|d| {
         with_state(|s| {
-            if !s.clip_sugg.is_empty() {
-                let last = s.clip_sugg.len() - 1;
-                s.clip_sugg_sel = if d < 0 { s.clip_sugg_sel.saturating_sub(1) } else { (s.clip_sugg_sel + 1).min(last) };
+            if !s.clip.sugg.is_empty() {
+                s.clip.sugg_sel = step(s.clip.sugg_sel, d, s.clip.sugg.len());
                 s.clip_refresh();
                 return;
             }
-            let last = s.clip_items.len().saturating_sub(1);
-            s.clip_sel = if d < 0 { s.clip_sel.saturating_sub(1) } else { (s.clip_sel + 1).min(last) };
+            s.clip.sel = step(s.clip.sel, d, s.clip.items.len());
             s.confirm_key += 1;
             s.clip_refresh_selection();
         });
     });
     c.on_enter(|| {
         with_state(|s| {
-            if !s.clip_sugg.is_empty() {
-                s.clip_accept_suggestion(s.clip_sugg_sel);
+            if !s.clip.sugg.is_empty() {
+                s.clip_accept_suggestion(s.clip.sugg_sel);
                 return;
             }
-            if s.clip_edit.is_none() {
-                s.clip_choose_selected();
+            if s.clip.edit.is_none() {
+                s.clip_choose_selected(None);
             }
         });
     });
     c.on_row_clicked(|row| {
         with_state(|s| {
-            let Some(k) = s.clip_rows.get(row as usize).copied().flatten() else { return };
-            s.clip_sel = k;
+            let Some(k) = s.clip.rows.get(row as usize).copied().flatten() else { return };
+            s.clip.sel = k;
             s.confirm_key += 1;
             s.clip_refresh();
         });
     });
     c.on_row_double_clicked(|row| {
         with_state(|s| {
-            if let Some(k) = s.clip_rows.get(row as usize).copied().flatten() {
-                s.clip_sel = k;
-                s.clip_choose_selected();
+            if let Some(k) = s.clip.rows.get(row as usize).copied().flatten() {
+                s.clip.sel = k;
+                s.clip_choose_selected(None);
             }
         });
     });
     c.on_star_clicked(|row| {
-        with_state(|s| s.clip_row_action(row, Row::Pin));
-    });
-    c.on_menu_choose(|row| {
-        with_state(|s| s.clip_row_action(row, Row::Choose));
-    });
-    c.on_menu_pin(|row| {
-        with_state(|s| s.clip_row_action(row, Row::Pin));
-    });
-    c.on_menu_delete(|row| {
-        with_state(|s| s.clip_row_action(row, Row::Delete));
+        with_state(|s| s.clip_toggle_pin_row(row));
     });
     c.on_search_edited(|| {
         with_state(|s| {
-            s.clip_filter.query = s.win().global::<Clip>().get_search().to_string();
-            s.clip_sugg_off = false;
-            s.clip_sugg_sel = 0;
-            s.clip_sel = 0;
+            s.clip.filter.query = s.win().global::<Clip>().get_search().to_string();
+            s.clip.sugg_off = false;
+            s.clip.sugg_sel = 0;
+            s.clip.sel = 0;
             s.clip_refresh();
         });
     });
     c.on_sugg_accept(|| {
         with_state(|s| {
-            let any = !s.clip_sugg.is_empty();
+            let any = !s.clip.sugg.is_empty();
             if any {
-                s.clip_accept_suggestion(s.clip_sugg_sel);
+                s.clip_accept_suggestion(s.clip.sugg_sel);
             }
             any
         })
@@ -123,8 +132,8 @@ pub fn setup(w: &MainWindow) {
             s.clip_refresh();
         });
     });
-    c.on_choose(|| {
-        with_state(State::clip_choose_selected);
+    c.on_choose(|paste| {
+        with_state(|s| s.clip_choose_selected(Some(paste)));
     });
     c.on_toggle_pin(|| {
         with_state(|s| {
@@ -147,7 +156,7 @@ pub fn setup(w: &MainWindow) {
     c.on_start_edit(|| {
         with_state(|s| {
             if let Some(e) = s.clip_entry() {
-                s.clip_edit = Some(e.id);
+                s.clip.edit = Some(e.id);
                 s.win().global::<Clip>().set_edit_text(e.text.as_str().into());
                 s.clip_refresh();
                 s.refresh_shell();
@@ -161,7 +170,7 @@ pub fn setup(w: &MainWindow) {
                 let r = s.history.update(&e);
                 s.db(r);
             }
-            s.clip_edit = None;
+            s.clip.edit = None;
             s.clip_refresh();
             s.refresh_shell();
         });
@@ -177,17 +186,17 @@ pub fn setup(w: &MainWindow) {
                     s.set_status("新しい項目として保存しました");
                 }
             }
-            s.clip_edit = None;
+            s.clip.edit = None;
             // Select the new (or moved) entry if the filters let it show.
-            s.clip_follow = added;
+            s.clip.follow = added;
             s.clip_refresh();
-            s.clip_follow = None;
+            s.clip.follow = None;
             s.refresh_shell();
         });
     });
     c.on_cancel_edit(|| {
         with_state(|s| {
-            s.clip_edit = None;
+            s.clip.edit = None;
             s.clip_refresh();
             s.refresh_shell();
         });
@@ -196,7 +205,7 @@ pub fn setup(w: &MainWindow) {
     c.on_transform(|idx| {
         with_state(|s| {
             let Some(t) = usize::try_from(idx).ok().and_then(|n| crate::format::ALL.get(n)) else { return };
-            if s.clip_edit.is_none() {
+            if s.clip.edit.is_none() {
                 return;
             }
             let g = s.win().global::<Clip>();
@@ -226,7 +235,7 @@ pub fn setup(w: &MainWindow) {
             let name = one_line(e.text.lines().find(|l| !l.trim().is_empty()).unwrap_or("新しいスニペット"), 30);
             let sn = Snippet::new(name, e.text.clone(), e.source.clone());
             s.data.snippets.push(sn);
-            s.snip_sel = Some(s.data.snippets.len() - 1);
+            s.snip.sel = Some(s.data.snippets.len() - 1);
             s.dirty = true;
             s.go(Tab::Snippets);
         });
@@ -242,22 +251,16 @@ pub fn setup(w: &MainWindow) {
         with_state(|s| {
             if let Some(e) = s.clip_entry() {
                 let token = format!("app:{}", e.source.app);
-                s.clip_set_query(search::toggle_token(&s.clip_filter.query, &token));
+                s.clip_set_query(search::toggle_token(&s.clip.filter.query, &token));
             }
         });
     });
 }
 
-enum Row {
-    Choose,
-    Pin,
-    Delete,
-}
-
 impl State {
     /// Id of the entry under the cursor.
     pub(super) fn clip_current(&self) -> Option<ClipId> {
-        self.clip_items.get(self.clip_sel).copied()
+        self.clip.items.get(self.clip.sel).copied()
     }
 
     /// The entry under the cursor, read from the database.
@@ -265,54 +268,48 @@ impl State {
         self.clip_current().and_then(|id| self.history.get(id).ok().flatten())
     }
 
-    fn clip_choose_selected(&mut self) {
+    /// Copies the entry under the cursor; `paste` None follows the setting.
+    fn clip_choose_selected(&mut self, paste: Option<bool>) {
         if let Some(e) = self.clip_entry() {
-            self.choose_entry(e, 0);
+            self.choose_entry(e, 0, paste.unwrap_or(self.data.settings.clip_paste));
         }
     }
 
-    fn clip_row_action(&mut self, row: i32, action: Row) {
-        let Some(k) = self.clip_rows.get(row as usize).copied().flatten() else { return };
-        let Some(e) = self.history.get(self.clip_items[k]).ok().flatten() else { return };
-        let r = match action {
-            Row::Choose => {
-                self.choose_entry(e, 0);
-                return;
-            }
-            Row::Pin => self.history.set_pinned(e.id, !e.pinned),
-            Row::Delete => self.history.delete(e.id),
-        };
+    fn clip_toggle_pin_row(&mut self, row: i32) {
+        let Some(k) = self.clip.rows.get(row as usize).copied().flatten() else { return };
+        let Some(e) = self.history.get(self.clip.items[k]).ok().flatten() else { return };
+        let r = self.history.set_pinned(e.id, !e.pinned);
         self.db(r);
         self.clip_refresh();
     }
 
     /// Replaces the search text (also shown in the search box) and refreshes the list.
     fn clip_accept_suggestion(&mut self, k: usize) {
-        if let Some(token) = self.clip_sugg.get(k) {
-            let query = search::complete(&self.clip_filter.query, token);
+        if let Some(token) = self.clip.sugg.get(k) {
+            let query = search::complete(&self.clip.filter.query, token);
             self.clip_set_query(query);
         }
     }
 
     fn clip_set_query(&mut self, query: String) {
-        self.clip_sugg_off = false;
-        self.clip_sugg_sel = 0;
+        self.clip.sugg_off = false;
+        self.clip.sugg_sel = 0;
         let c = self.win().global::<Clip>();
         c.set_search(query.as_str().into());
         // Put the cursor at the end, where the next word or the value goes.
         c.set_cursor_pos(query.len() as i32);
         c.set_cursor_token(c.get_cursor_token() + 1);
-        self.clip_filter.query = query;
-        self.clip_sel = 0;
+        self.clip.filter.query = query;
+        self.clip.sel = 0;
         self.clip_refresh();
     }
 
     /// Search, filters, the history list and the detail pane.
     pub fn clip_refresh(&mut self) {
-        let now = model::now();
+        let now = time::now();
         let found = {
-            let matches = self.clip_filter.matcher(now);
-            self.history.search(&self.clip_filter.sql(now), matches, ROW_LIMIT)
+            let matches = self.clip.filter.matcher(now);
+            self.history.search(&self.clip.filter.sql(now), matches, ROW_LIMIT)
         };
         let found = self.db(found).unwrap_or(history::Found { entries: Vec::new(), matched: 0 });
         let matched = found.matched;
@@ -320,7 +317,6 @@ impl State {
         let mut rows = Vec::new();
         let mut map = Vec::new();
         let mut prev_pinned = None;
-        let header = |t: &str| ListItem { text: t.into(), meta: "".into(), star: -1, header: true };
         // Pinned entries come first, so a header goes before the first pinned and the first unpinned one after them.
         for e in found.entries {
             let section = match prev_pinned {
@@ -337,21 +333,21 @@ impl State {
                 ClipKind::Files => format!("[ファイル] {}", one_line(&e.text, 300)),
                 _ => one_line(&e.text, 300),
             };
-            rows.push(ListItem { text: text.into(), meta: model::ago_from(e.time, now).into(), star: e.pinned as i32, header: false });
+            rows.push(ListItem { text: text.into(), meta: time::ago_from(e.time, now).into(), star: e.pinned as i32, pinned: e.pinned, header: false });
             map.push(Some(items.len()));
             items.push(e.id);
         }
-        if let Some(id) = self.clip_follow
+        if let Some(id) = self.clip.follow
             && let Some(k) = items.iter().position(|&i| i == id)
         {
-            self.clip_sel = k;
+            self.clip.sel = k;
         }
-        self.clip_sel = self.clip_sel.min(items.len().saturating_sub(1));
-        self.clip_rows = map;
+        self.clip.sel = self.clip.sel.min(items.len().saturating_sub(1));
+        self.clip.rows = map;
 
-        let f = &self.clip_filter;
+        let f = &self.clip.filter;
         // Suggestions only appear inside an open `[`, so the app counts are not queried otherwise.
-        let (sugg, sugg_labels) = if self.clip_sugg_off || self.clip_edit.is_some() || !f.query.contains('[') {
+        let (sugg, sugg_labels) = if self.clip.sugg_off || self.clip.edit.is_some() || !f.query.contains('[') {
             (Vec::new(), Vec::new())
         } else {
             let cands = token_candidates(self.history.top_apps(SUGGEST_APPS).unwrap_or_default());
@@ -360,9 +356,9 @@ impl State {
             let labels: Vec<String> = shown.iter().map(|&i| format!("{}    {}", cands[i].0, cands[i].1)).collect();
             (shown.iter().map(|&i| tokens[i].clone()).collect::<Vec<String>>(), labels)
         };
-        let sugg_sel = self.clip_sugg_sel.min(sugg.len().saturating_sub(1));
-        self.clip_sugg = sugg;
-        self.clip_sugg_sel = sugg_sel;
+        let sugg_sel = self.clip.sugg_sel.min(sugg.len().saturating_sub(1));
+        self.clip.sugg = sugg;
+        self.clip.sugg_sel = sugg_sel;
 
         let total = self.history.len();
         let total = self.db(total).unwrap_or(0);
@@ -371,13 +367,13 @@ impl State {
         } else {
             format!("{matched} / {total} 件")
         };
-        self.clip_items = items;
-        let choose = self.choose_label();
+        self.clip.items = items;
+        let paste = self.data.settings.clip_paste;
         let c = self.win().global::<Clip>();
         c.set_rows(model_of(rows));
         c.set_count(count.into());
         c.set_has_history(total > 0);
-        c.set_choose_label(choose.into());
+        c.set_paste_default(paste);
         c.set_suggestions(strings(sugg_labels));
         c.set_sugg_selected(sugg_sel as i32);
         self.clip_refresh_selection();
@@ -387,13 +383,13 @@ impl State {
     fn clip_refresh_selection(&mut self) {
         let current = self.clip_current();
         // An edit belongs to the entry it started on; drop it if the selection moved away.
-        let edit_dropped = self.clip_edit.is_some_and(|id| current != Some(id));
+        let edit_dropped = self.clip.edit.is_some_and(|id| current != Some(id));
         if edit_dropped {
-            self.clip_edit = None;
+            self.clip.edit = None;
         }
-        let sel_row = self.clip_rows.iter().position(|r| *r == Some(self.clip_sel)).filter(|_| current.is_some()).map_or(-1, |r| r as i32);
+        let sel_row = self.clip.rows.iter().position(|r| *r == Some(self.clip.sel)).filter(|_| current.is_some()).map_or(-1, |r| r as i32);
         let entry = self.clip_entry();
-        let f = &self.clip_filter;
+        let f = &self.clip.filter;
         let can_filter_app = entry.as_ref().is_some_and(|e| {
             let app = &e.source.app;
             !app.is_empty() && !f.query.to_lowercase().split_whitespace().any(|w| w.strip_prefix("app:").is_some_and(|a| app.to_lowercase().contains(a)))
@@ -401,7 +397,7 @@ impl State {
         let c = self.win().global::<Clip>();
         c.set_selected(sel_row);
         c.set_select_key(self.confirm_key);
-        c.set_editing(self.clip_edit.is_some());
+        c.set_editing(self.clip.edit.is_some());
         if edit_dropped {
             // The hints shown depend on whether an edit is open.
             self.refresh_shell();
@@ -424,10 +420,10 @@ impl State {
             ClipKind::Text => kv("サイズ", format!("{} 文字・{} 行・{} バイト", e.text.chars().count(), e.text.lines().count(), e.text.len())),
             ClipKind::Files => kv("ファイル", format!("{} 件", e.text.lines().count())),
         });
-        meta.push(kv("最終コピー", format!("{}（{}）", model::datetime(e.time), model::ago(e.time))));
-        meta.push(kv("初回コピー", format!("{}（計 {} 回）", model::datetime(e.created), e.count)));
+        meta.push(kv("最終コピー", format!("{}（{}）", time::datetime(e.time), time::ago(e.time))));
+        meta.push(kv("初回コピー", format!("{}（計 {} 回）", time::datetime(e.created), e.count)));
         if let Some(t) = e.edited {
-            meta.push(kv("編集", model::datetime(t)));
+            meta.push(kv("編集", time::datetime(t)));
         }
         c.set_has_detail(true);
         c.set_detail_title(title.into());

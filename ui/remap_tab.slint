@@ -1,5 +1,5 @@
 import { LineEdit, CheckBox, ScrollView, Palette } from "std-widgets.slint";
-import { Btn, Dim, EmptyState, ApplyBar } from "common.slint";
+import { Btn, Dim, EmptyState, ApplyBar, DangerButton, Tone } from "common.slint";
 
 export struct RemapRow {
     enabled: bool,
@@ -93,24 +93,24 @@ export component RemapTab inherits VerticalLayout {
                         min-width: 200px;
                         height: 32px;
                         spacing: 4px;
-                        LineEdit { min-width: 0px; height: 32px; text: r.to; placeholder-text: "Left / Ctrl+Left"; edited(t) => { Remap.to-edited(i, t); } }
+                        LineEdit { min-width: 0px; height: 32px; text: r.to; placeholder-text: "空欄でキーを無効化"; edited(t) => { Remap.to-edited(i, t); } }
                         Btn { text: "記録"; width: 64px; height: 32px; clicked => { Remap.capture(i, true); } }
                     }
                     Rectangle {
                         width: 150px;
                         border-radius: 4px;
-                        background: r.status-kind == 1 ? #e06c6826 : (r.status-kind == 0 ? #50b46426 : Palette.foreground.with-alpha(0.08));
+                        background: r.status-kind == 1 ? Tone.danger.with-alpha(0.15) : (r.status-kind == 0 ? Tone.ok.with-alpha(0.15) : Palette.foreground.with-alpha(0.08));
                         Text {
                             x: 8px;
                             width: parent.width - 16px;
                             height: parent.height;
                             text: (r.status-kind == 1 ? "! " : (r.status-kind == 0 ? "✓ " : "")) + r.status;
-                            color: r.status-kind == 1 ? #e06c68 : (r.status-kind == 0 ? #50b464 : Palette.foreground.with-alpha(0.6));
+                            color: r.status-kind == 1 ? Tone.danger : (r.status-kind == 0 ? Tone.ok : Palette.foreground.with-alpha(0.6));
                             vertical-alignment: center;
                             overflow: elide;
                         }
                     }
-                    Btn { text: "削除"; width: 56px; height: 32px; clicked => { Remap.remove(i); } }
+                    DangerButton { text: "削除"; width: 56px; height: 32px; clicked => { Remap.remove(i); } }
                 }
             }
             HorizontalLayout {
@@ -131,7 +131,7 @@ export component RemapTab inherits VerticalLayout {
             }
             Btn { text: Remap.keys-open ? "▼ 使えるキー名" : "▶ 使えるキー名"; clicked => { Remap.keys-open = !Remap.keys-open; } }
             if Remap.keys-open: VerticalLayout {
-                Dim { text: "修飾キー: Ctrl Alt Shift Win ／ 無効化: Disabled ／ 一覧にないキーは 0x1D のようにコードで指定"; }
+                Dim { text: "修飾キー: Ctrl Alt Shift Win ／ 送られるキーを空欄にすると、そのキーは何もしなくなる ／ 一覧にないキーは 0x1D のようにコードで指定"; }
                 // Wrapped Text reports a one-line height, so size it from an estimate (~7px per glyph, 16px per line).
                 Text {
                     text: Remap.key-names;
