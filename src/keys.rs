@@ -47,9 +47,6 @@ pub const KEYS: &[KeyDef] = &[
     k("MediaNext", 0xB0), k("MediaPrev", 0xB1), k("MediaPlayPause", 0xB3),
 ];
 
-/// Remap target that swallows the key.
-pub const DISABLED: &str = "Disabled";
-
 /// Parses a key name (case-insensitive) or a raw code like `0x1D`.
 pub fn parse_key(name: &str) -> Option<u16> {
     let name = name.trim();

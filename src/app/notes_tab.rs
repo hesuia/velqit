@@ -153,7 +153,7 @@ impl State {
             if sel == Some(n.id) {
                 sel_row = rows.len() as i32;
             }
-            rows.push(ListItem { text: note_title(n).into(), meta: time::ago(n.updated).into(), star: -1, header: false });
+            rows.push(ListItem { text: note_title(n).into(), meta: time::ago(n.updated).into(), star: -1, pinned: n.pinned, header: false });
             map.push(Some(n.id));
         }
         self.note.rows = map;

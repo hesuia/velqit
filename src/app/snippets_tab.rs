@@ -115,6 +115,26 @@ pub fn setup(w: &MainWindow) {
             }
         });
     });
+    c.on_duplicate(|| {
+        with_state(|s| {
+            let Some(i) = s.snip.sel.filter(|&i| i < s.data.snippets.len()) else { return };
+            let src = &s.data.snippets[i];
+            let copy = Snippet::new(format!("{} のコピー", src.name), src.body.clone(), src.source.clone());
+            s.data.snippets.push(copy);
+            s.snip.sel = Some(s.data.snippets.len() - 1);
+            s.win().global::<Snip>().set_search("".into());
+            s.dirty = true;
+            s.snip_refresh(true);
+            let c = s.win().global::<Snip>();
+            c.set_name_focus_token(c.get_name_focus_token() + 1);
+        });
+    });
+    c.on_rename(|| {
+        with_state(|s| {
+            let c = s.win().global::<Snip>();
+            c.set_name_focus_token(c.get_name_focus_token() + 1);
+        });
+    });
     c.on_name_edited(|| {
         with_state(|s| s.snip_edited());
     });
@@ -162,7 +182,7 @@ impl State {
         }
         let rows: Vec<ListItem> = items
             .iter()
-            .map(|&i| ListItem { text: sn[i].name.as_str().into(), meta: self.snip.sort.row_detail(&sn[i]).into(), star: -1, header: false })
+            .map(|&i| ListItem { text: sn[i].name.as_str().into(), meta: self.snip.sort.row_detail(&sn[i]).into(), star: -1, pinned: false, header: false })
             .collect();
         let sel_row = self.snip.sel.and_then(|s| items.iter().position(|&i| i == s)).map_or(-1, |r| r as i32);
         let key = self.hotkey_for(super::Tab::Snippets).unwrap_or("ホットキー").to_string();

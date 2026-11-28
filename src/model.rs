@@ -256,6 +256,15 @@ impl Hotkeys {
             A::NewNote => &self.new_note,
         }
     }
+
+    pub fn get_mut(&mut self, action: crate::platform::HotkeyAction) -> &mut String {
+        use crate::platform::HotkeyAction as A;
+        match action {
+            A::Clipboard => &mut self.clipboard,
+            A::Snippets => &mut self.snippets,
+            A::NewNote => &mut self.new_note,
+        }
+    }
 }
 
 impl Default for Hotkeys {

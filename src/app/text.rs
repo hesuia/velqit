@@ -15,7 +15,7 @@ pub fn strings(v: impl IntoIterator<Item = impl Into<SharedString>>) -> ModelRc<
 
 /// A section header row in a list.
 pub fn header(text: &str) -> ListItem {
-    ListItem { text: text.into(), meta: "".into(), star: -1, header: true }
+    ListItem { text: text.into(), meta: "".into(), star: -1, pinned: false, header: true }
 }
 
 /// Moves a list cursor one row up (`d < 0`) or down, staying inside a list of `len` rows.

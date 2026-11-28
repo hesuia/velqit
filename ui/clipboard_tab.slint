@@ -1,5 +1,5 @@
 import { LineEdit, ComboBox, TextEdit, Palette } from "std-widgets.slint";
-import { Btn, Shell, ListItem, KV, NavScope, Dim, Title, ConfirmButton, DangerButton, Chip, EmptyState, ItemList } from "common.slint";
+import { Btn, Shell, ListItem, KV, Tone, NavScope, Dim, Title, ConfirmButton, DangerButton, Chip, EmptyState, ItemList } from "common.slint";
 
 export global Clip {
     in property <[ListItem]> rows;
@@ -10,7 +10,6 @@ export global Clip {
     // Rust moves the text cursor here (byte offset) when `cursor-token` changes.
     in property <int> cursor-pos;
     in property <int> cursor-token;
-    in property <string> choose-label: "コピー";
     in property <bool> paste-default;
     in property <string> search-hint: "検索…  [ を入力で絞り込み";
     // filters
@@ -36,9 +35,6 @@ export global Clip {
     callback row-clicked(int);
     callback row-double-clicked(int);
     callback star-clicked(int);
-    callback menu-choose(int);
-    callback menu-pin(int);
-    callback menu-delete(int);
     callback search-edited();
     callback sugg-clicked(int);
     callback sugg-accept() -> bool;
@@ -58,6 +54,9 @@ export global Clip {
 }
 
 component Detail inherits VerticalLayout {
+    private property <bool> show-original;
+    in property <int> key: Clip.select-key;
+    changed key => { self.show-original = false; }
     spacing: 8px;
     if !Clip.has-detail: EmptyState {
         title: "項目が選ばれていません";
@@ -69,7 +68,7 @@ component Detail inherits VerticalLayout {
         if Clip.editing: HorizontalLayout {
             spacing: 6px;
             alignment: start;
-            Text { text: "編集中"; color: #e0a030; vertical-alignment: center; }
+            Text { text: "編集中"; color: Tone.warn; vertical-alignment: center; }
             Btn { text: "保存"; primary: true; clicked => { Clip.save-edit(); } }
             Btn { text: "新規項目として保存"; clicked => { Clip.save-edit-new(); } }
             Btn { text: "キャンセル"; clicked => { Clip.cancel-edit(); } }
@@ -109,16 +108,18 @@ component Detail inherits VerticalLayout {
             vertical-stretch: 1;
             init => { self.focus(); }
         }
-        if !Clip.editing: VerticalLayout {
-            spacing: 4px;
+        // An edited entry shows one text at a time: the current one or the one before the edit.
+        if !Clip.editing && Clip.original != "": HorizontalLayout {
+            spacing: 6px;
+            alignment: start;
+            Chip { text: "現在のテキスト"; checked: !root.show-original; clicked => { root.show-original = false; } }
+            Chip { text: "編集前のテキスト"; checked: root.show-original; clicked => { root.show-original = true; } }
+            if root.show-original: Btn { text: "編集前に戻す"; clicked => { root.show-original = false; Clip.revert(); } }
+        }
+        if !Clip.editing: TextEdit {
+            text: root.show-original && Clip.original != "" ? Clip.original : Clip.text;
+            read-only: true;
             vertical-stretch: 1;
-            TextEdit { text: Clip.text; read-only: true; vertical-stretch: 1; }
-            if Clip.original != "": HorizontalLayout {
-                spacing: 8px;
-                Dim { text: "編集前のテキスト"; vertical-alignment: center; }
-                Btn { text: "これに戻す"; clicked => { Clip.revert(); } }
-            }
-            if Clip.original != "": TextEdit { text: Clip.original; read-only: true; height: 70px; }
         }
         if !Clip.editing: HorizontalLayout {
             spacing: 6px;
@@ -188,15 +189,25 @@ component ListPane inherits NavScope {
     if Clip.rows.length > 0: ItemList {
         model: Clip.rows;
         selected: Clip.selected;
-        choose-label: Clip.choose-label;
-        menu: true;
+        // Each entry selects its row first, then acts like the buttons on the right.
+        menu-a: [{ id: 0, label: "コピー" }, { id: 1, label: "貼り付け" }];
+        menu-b: [{ id: 2, label: "@pin" }, { id: 3, label: "編集" }, { id: 4, label: "スニペットにする" }, { id: 5, label: "メモにする" }, { id: 6, label: "この元だけ表示" }];
+        menu-c: [{ id: 9, label: "削除" }];
         vertical-stretch: 1;
         clicked(i) => { search.focus(); Clip.row-clicked(i); }
         double-clicked(i) => { search.focus(); Clip.row-double-clicked(i); }
         star-clicked(i) => { Clip.star-clicked(i); }
-        menu-choose(i) => { Clip.menu-choose(i); }
-        menu-pin(i) => { Clip.menu-pin(i); }
-        menu-delete(i) => { Clip.menu-delete(i); }
+        menu-action(i, id) => {
+            Clip.row-clicked(i);
+            if id == 0 { Clip.choose(false); }
+            else if id == 1 { Clip.choose(true); }
+            else if id == 2 { Clip.toggle-pin(); }
+            else if id == 3 && Clip.is-text { Clip.start-edit(); }
+            else if id == 4 && Clip.is-text { Clip.to-snippet(); }
+            else if id == 5 && Clip.is-text { Clip.to-note(); }
+            else if id == 6 && Clip.can-filter-app { Clip.filter-app(); }
+            else if id == 9 { Clip.delete-entry(); }
+        }
     }
     HorizontalLayout {
         spacing: 10px;

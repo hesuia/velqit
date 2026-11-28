@@ -1,5 +1,5 @@
 import { Button, LineEdit, TextEdit, ScrollView, Palette } from "std-widgets.slint";
-import { Chip, ConfirmButton } from "common.slint";
+import { Btn, Chip, ConfirmButton } from "common.slint";
 
 // One block of a rendered Markdown preview (built in Rust, see markdown.rs).
 export struct MdBlock {
@@ -93,7 +93,7 @@ export component NoteWindow inherits Window {
             Rectangle { width: 8px; }
             Chip { text: root.pinned ? "★ ピン留め中" : "☆ ピン留め"; checked: root.pinned; clicked => { root.toggle-pin(); } }
             Chip { text: "最前面"; checked: root.on-top; clicked => { root.on-top = !root.on-top; } }
-            Button { text: "本文をコピー"; clicked => { root.copy-body(); } }
+            Btn { text: "本文をコピー"; clicked => { root.copy-body(); } }
             Rectangle { horizontal-stretch: 1; }
             ConfirmButton { text: "削除"; confirmed => { root.delete-note(); } }
         }

@@ -26,6 +26,8 @@ export global Snip {
     callback add();
     callback choose(bool);
     callback delete-snippet();
+    callback duplicate();
+    callback rename();
     callback name-edited();
     callback body-edited();
 }
@@ -71,8 +73,19 @@ export component SnippetsTab inherits HorizontalLayout {
             model: Snip.rows;
             selected: Snip.selected;
             vertical-stretch: 1;
+            menu-a: [{ id: 0, label: "コピー" }, { id: 1, label: "貼り付け" }];
+            menu-b: [{ id: 2, label: "名前を変更" }, { id: 3, label: "複製" }];
+            menu-c: [{ id: 9, label: "削除" }];
             clicked(i) => { search.focus(); Snip.row-clicked(i); }
             double-clicked(i) => { search.focus(); Snip.row-double-clicked(i); }
+            menu-action(i, id) => {
+                Snip.row-clicked(i);
+                if id == 0 { Snip.choose(false); }
+                else if id == 1 { Snip.choose(true); }
+                else if id == 2 { Snip.rename(); }
+                else if id == 3 { Snip.duplicate(); }
+                else if id == 9 { Snip.delete-snippet(); }
+            }
         }
         }
     }
@@ -102,6 +115,7 @@ export component SnippetsTab inherits HorizontalLayout {
                 spacing: 6px;
                 Btn { text: "コピー"; primary: !Snip.paste-default; clicked => { Snip.choose(false); } }
                 Btn { text: "貼り付け"; primary: Snip.paste-default; clicked => { Snip.choose(true); } }
+                Btn { text: "複製"; clicked => { Snip.duplicate(); } }
                 Rectangle { horizontal-stretch: 1; }
                 ConfirmButton { text: "削除"; key: Snip.select-key; confirmed => { Snip.delete-snippet(); } }
             }

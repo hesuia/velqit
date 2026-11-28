@@ -6,6 +6,10 @@ export global SettingsTab {
     in-out property <string> hk-snippets;
     in-out property <string> hk-new-note;
     in property <bool> hk-changed;
+    // Index of the hotkey being recorded (clipboard, snippets, new note), -1 for none.
+    in property <int> hk-capturing: -1;
+    callback hk-capture(int);
+    callback hk-cancel-capture();
     in-out property <bool> clip-paste;
     in-out property <bool> snippet-paste;
     in-out property <bool> record-files;
@@ -36,11 +40,22 @@ export global SettingsTab {
 
 component HotkeyRow inherits HorizontalLayout {
     in property <string> label;
+    in property <int> index;
     in-out property <string> value;
     callback edited();
     spacing: 12px;
+    height: 32px;
     Text { text: root.label; width: 110px; vertical-alignment: center; overflow: elide; }
-    LineEdit { text <=> root.value; placeholder-text: "Ctrl+Alt+V"; min-width: 0px; edited => { root.edited(); } }
+    if SettingsTab.hk-capturing == root.index: HorizontalLayout {
+        spacing: 4px;
+        Text { text: "キーを押してください…"; font-weight: 700; vertical-alignment: center; horizontal-stretch: 1; }
+        Btn { text: "中止"; width: 64px; height: 32px; clicked => { SettingsTab.hk-cancel-capture(); } }
+    }
+    if SettingsTab.hk-capturing != root.index: HorizontalLayout {
+        spacing: 4px;
+        LineEdit { text <=> root.value; placeholder-text: "なし（空欄で無効）"; min-width: 0px; height: 32px; edited => { root.edited(); } }
+        Btn { text: "記録"; width: 64px; height: 32px; clicked => { SettingsTab.hk-capture(root.index); } }
+    }
 }
 
 export component SettingsTabView inherits ScrollView {
@@ -56,10 +71,10 @@ export component SettingsTabView inherits ScrollView {
             preferred-width: 0px;
             Section {
                 title: "ホットキー";
-                desc: "どのアプリを使っていても、このキーで velqit を呼び出せます。空欄にすると無効。";
-                HotkeyRow { label: "クリップボード履歴"; value <=> SettingsTab.hk-clipboard; edited => { SettingsTab.hk-edited(); } }
-                HotkeyRow { label: "スニペット"; value <=> SettingsTab.hk-snippets; edited => { SettingsTab.hk-edited(); } }
-                HotkeyRow { label: "新規メモ"; value <=> SettingsTab.hk-new-note; edited => { SettingsTab.hk-edited(); } }
+                desc: "どのアプリを使っていても、このキーで velqit を呼び出せます。「記録」を押してからキーを押すと入力できます。空欄にすると無効。";
+                HotkeyRow { label: "クリップボード履歴"; index: 0; value <=> SettingsTab.hk-clipboard; edited => { SettingsTab.hk-edited(); } }
+                HotkeyRow { label: "スニペット"; index: 1; value <=> SettingsTab.hk-snippets; edited => { SettingsTab.hk-edited(); } }
+                HotkeyRow { label: "新規メモ"; index: 2; value <=> SettingsTab.hk-new-note; edited => { SettingsTab.hk-edited(); } }
                 ApplyBar { changed: SettingsTab.hk-changed; apply => { SettingsTab.hk-apply(); } revert => { SettingsTab.hk-revert(); } }
             }
             Section {
@@ -137,7 +152,7 @@ export component SettingsTabView inherits ScrollView {
                 for app[i] in SettingsTab.excluded: HorizontalLayout {
                     spacing: 8px;
                     Text { text: app; font-family: "Consolas"; vertical-alignment: center; }
-                    Btn { text: "×"; clicked => { SettingsTab.exclude-remove(i); } }
+                    DangerButton { text: "削除"; clicked => { SettingsTab.exclude-remove(i); } }
                     Rectangle { horizontal-stretch: 1; }
                 }
                 HorizontalLayout {

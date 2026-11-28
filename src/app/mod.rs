@@ -29,6 +29,15 @@ use std::cell::RefCell;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+/// What a key recording fills in.
+#[derive(Clone, Copy, PartialEq)]
+pub enum Capture {
+    /// A remap rule's row and side (`true` = the keys sent).
+    Remap(usize, bool),
+    /// A hotkey, as an index into `HotkeyAction::ALL`.
+    Hotkey(usize),
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Tab {
     Clipboard = 0,
@@ -92,6 +101,8 @@ pub struct State {
     was_active: bool,
     /// The main window has been given its initial position.
     placed: bool,
+    /// Whose keys are being recorded, if any (recording swallows every key).
+    capture: Option<Capture>,
     // settings tab
     draft_hotkeys: Hotkeys,
     // bumped to disarm "really?" buttons
@@ -143,7 +154,8 @@ fn start(loaded: model::Loaded, startup: Option<Startup>) {
     let errors = platform.apply(&data.settings);
     let mut state = State {
         draft_hotkeys: data.settings.hotkeys.clone(),
-        remap: remap_tab::RemapView { draft: data.settings.remaps.clone(), capturing: None },
+        remap: remap_tab::RemapView { draft: data.settings.remaps.clone() },
+        capture: None,
         data,
         history,
         dirty: false,
@@ -216,7 +228,7 @@ fn pump() {
             }
             s.clip.follow = None;
         }
-        s.remap_poll_capture();
+        s.poll_capture();
     });
     let events: Vec<Event> = with_state(|s| s.ev_rx.try_iter().collect()).unwrap_or_default();
     for ev in events {
@@ -446,7 +458,7 @@ impl State {
     fn foreground_changed(&mut self, own: bool) {
         if own {
             self.was_active = true;
-        } else if self.was_active && self.data.settings.hide_on_blur && self.window_visible() && self.remap.capturing.is_none() {
+        } else if self.was_active && self.data.settings.hide_on_blur && self.window_visible() && self.capture.is_none() {
             self.hide();
         }
     }
@@ -557,10 +569,48 @@ impl State {
         if paste { "貼り付け" } else { "コピー" }
     }
 
-    /// Recording swallows every key, so it must never outlive the remap tab being visible.
+    /// Recording swallows every key, so it must never outlive its tab being visible.
     fn stop_capture(&mut self) {
-        if self.remap.capturing.take().is_some() {
+        if self.capture.take().is_some() {
             self.platform.cancel_capture();
+        }
+    }
+
+    /// Starts recording keys for `target`, replacing any recording in progress.
+    fn start_capture(&mut self, target: Capture) {
+        self.stop_capture();
+        self.capture = Some(target);
+        if let Err(e) = self.platform.start_capture() {
+            self.capture = None;
+            self.set_status(e);
+        }
+    }
+
+    /// Takes the recorded keys once the user has released them.
+    fn poll_capture(&mut self) {
+        let Some(target) = self.capture else { return };
+        let Some(recorded) = self.platform.poll_capture() else { return };
+        self.capture = None;
+        let combo = crate::keys::combo_from_keys(&recorded);
+        match target {
+            Capture::Remap(row, is_to) => {
+                if let Some(r) = self.remap.draft.get_mut(row) {
+                    *(if is_to { &mut r.to } else { &mut r.from }) = combo;
+                }
+                if self.window.is_some() {
+                    self.remap_refresh();
+                }
+            }
+            Capture::Hotkey(action) => {
+                if let Err(e) = crate::keys::parse_hotkey(&combo) {
+                    self.set_status(e);
+                } else if let Some(a) = HotkeyAction::ALL.get(action) {
+                    *self.draft_hotkeys.get_mut(*a) = combo;
+                }
+                if self.window.is_some() {
+                    self.settings_refresh();
+                }
+            }
         }
     }
 

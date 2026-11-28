@@ -1,5 +1,5 @@
 use super::text::model_of;
-use super::{State, with_state};
+use super::{Capture, State, with_state};
 use crate::model::RemapRule;
 use crate::{Example, MainWindow, Remap, RemapRow, keys, remap};
 use slint::{ComponentHandle, Model};
@@ -10,7 +10,7 @@ const EXAMPLES: &[(&str, &str, &str)] = &[
     ("Ctrl+H", "Backspace", "Ctrl+H で1文字消す"),
     ("Muhenkan+J", "Ctrl+Left", "無変換を押しながら J で単語単位で左へ"),
     ("Henkan+H", "Left", "変換を押しながら H で ←（変換だけを押して離すと本来の変換）"),
-    ("Insert", "Disabled", "Insert キーを無効にする"),
+    ("Insert", "", "Insert キーを無効にする"),
 ];
 
 /// State of the remap tab.
@@ -18,8 +18,6 @@ const EXAMPLES: &[(&str, &str, &str)] = &[
 pub struct RemapView {
     /// The rules being edited; applied to the settings with the apply button.
     pub draft: Vec<RemapRule>,
-    /// The row and side (`true` = output) whose keys are being recorded.
-    pub capturing: Option<(usize, bool)>,
 }
 
 pub fn setup(w: &MainWindow) {
@@ -51,12 +49,7 @@ pub fn setup(w: &MainWindow) {
     });
     c.on_capture(|i, is_to| {
         with_state(|s| {
-            s.stop_capture();
-            s.remap.capturing = Some((i as usize, is_to));
-            if let Err(e) = s.platform.start_capture() {
-                s.remap.capturing = None;
-                s.set_status(e);
-            }
+            s.start_capture(Capture::Remap(i as usize, is_to));
             s.remap_refresh();
         });
     });
@@ -105,37 +98,25 @@ pub fn setup(w: &MainWindow) {
     });
 }
 
-fn row_of(i: usize, r: &RemapRule, capturing: Option<(usize, bool)>) -> RemapRow {
+fn row_of(i: usize, r: &RemapRule, capturing: Option<Capture>) -> RemapRow {
     let (status, kind) = match remap::validate(r) {
         Err(e) => (e, 1),
-        Ok(()) if !r.enabled => ("無効".to_string(), 2),
+        Ok(()) if !r.enabled => ("オフ".to_string(), 2),
+        Ok(()) if r.to.trim().is_empty() => ("OK（キーを無効化）".to_string(), 0),
         Ok(()) => ("OK".to_string(), 0),
     };
     let cap = match capturing {
-        Some((row, is_to)) if row == i => 1 + is_to as i32,
+        Some(Capture::Remap(row, is_to)) if row == i => 1 + is_to as i32,
         _ => 0,
     };
     RemapRow { enabled: r.enabled, from: r.from.as_str().into(), to: r.to.as_str().into(), status: status.into(), status_kind: kind, capturing: cap }
 }
 
 impl State {
-    /// Takes the recorded keys once the user has released them.
-    pub fn remap_poll_capture(&mut self) {
-        let Some((row, is_to)) = self.remap.capturing else { return };
-        let Some(recorded) = self.platform.poll_capture() else { return };
-        if let Some(r) = self.remap.draft.get_mut(row) {
-            *(if is_to { &mut r.to } else { &mut r.from }) = keys::combo_from_keys(&recorded);
-        }
-        self.remap.capturing = None;
-        if self.window.is_some() {
-            self.remap_refresh();
-        }
-    }
-
     /// Updates one row's status without rebuilding the list, so typing keeps its focus.
     fn remap_update_row(&mut self, i: usize) {
         let Some(r) = self.remap.draft.get(i) else { return };
-        let row = row_of(i, r, self.remap.capturing);
+        let row = row_of(i, r, self.capture);
         let c = self.win().global::<Remap>();
         if let Some(m) = c.get_rows().as_any().downcast_ref::<slint::VecModel<RemapRow>>() {
             m.set_row_data(i, row);
@@ -144,10 +125,15 @@ impl State {
     }
 
     pub fn remap_refresh(&mut self) {
-        let rows: Vec<RemapRow> = self.remap.draft.iter().enumerate().map(|(i, r)| row_of(i, r, self.remap.capturing)).collect();
+        let rows: Vec<RemapRow> = self.remap.draft.iter().enumerate().map(|(i, r)| row_of(i, r, self.capture)).collect();
         let examples: Vec<Example> = EXAMPLES
             .iter()
-            .map(|&(from, to, what)| Example { from: from.into(), to: to.into(), what: what.into(), exists: self.remap.draft.iter().any(|r| r.from == from) })
+            .map(|&(from, to, what)| Example {
+                from: from.into(),
+                to: if to.is_empty() { "（無効化）".into() } else { to.into() },
+                what: what.into(),
+                exists: self.remap.draft.iter().any(|r| r.from == from),
+            })
             .collect();
         let changed = self.remap.draft != self.data.settings.remaps;
         let c = self.win().global::<Remap>();

@@ -101,16 +101,7 @@ pub fn setup(w: &MainWindow) {
         });
     });
     c.on_star_clicked(|row| {
-        with_state(|s| s.clip_row_action(row, Row::Pin));
-    });
-    c.on_menu_choose(|row| {
-        with_state(|s| s.clip_row_action(row, Row::Choose));
-    });
-    c.on_menu_pin(|row| {
-        with_state(|s| s.clip_row_action(row, Row::Pin));
-    });
-    c.on_menu_delete(|row| {
-        with_state(|s| s.clip_row_action(row, Row::Delete));
+        with_state(|s| s.clip_toggle_pin_row(row));
     });
     c.on_search_edited(|| {
         with_state(|s| {
@@ -266,12 +257,6 @@ pub fn setup(w: &MainWindow) {
     });
 }
 
-enum Row {
-    Choose,
-    Pin,
-    Delete,
-}
-
 impl State {
     /// Id of the entry under the cursor.
     pub(super) fn clip_current(&self) -> Option<ClipId> {
@@ -290,17 +275,10 @@ impl State {
         }
     }
 
-    fn clip_row_action(&mut self, row: i32, action: Row) {
+    fn clip_toggle_pin_row(&mut self, row: i32) {
         let Some(k) = self.clip.rows.get(row as usize).copied().flatten() else { return };
         let Some(e) = self.history.get(self.clip.items[k]).ok().flatten() else { return };
-        let r = match action {
-            Row::Choose => {
-                self.choose_entry(e, 0, self.data.settings.clip_paste);
-                return;
-            }
-            Row::Pin => self.history.set_pinned(e.id, !e.pinned),
-            Row::Delete => self.history.delete(e.id),
-        };
+        let r = self.history.set_pinned(e.id, !e.pinned);
         self.db(r);
         self.clip_refresh();
     }
@@ -355,7 +333,7 @@ impl State {
                 ClipKind::Files => format!("[ファイル] {}", one_line(&e.text, 300)),
                 _ => one_line(&e.text, 300),
             };
-            rows.push(ListItem { text: text.into(), meta: time::ago_from(e.time, now).into(), star: e.pinned as i32, header: false });
+            rows.push(ListItem { text: text.into(), meta: time::ago_from(e.time, now).into(), star: e.pinned as i32, pinned: e.pinned, header: false });
             map.push(Some(items.len()));
             items.push(e.id);
         }
@@ -390,13 +368,11 @@ impl State {
             format!("{matched} / {total} 件")
         };
         self.clip.items = items;
-        let choose = self.choose_label(self.data.settings.clip_paste);
         let paste = self.data.settings.clip_paste;
         let c = self.win().global::<Clip>();
         c.set_rows(model_of(rows));
         c.set_count(count.into());
         c.set_has_history(total > 0);
-        c.set_choose_label(choose.into());
         c.set_paste_default(paste);
         c.set_suggestions(strings(sugg_labels));
         c.set_sugg_selected(sugg_sel as i32);

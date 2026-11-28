@@ -100,11 +100,9 @@ fn parse_rule(r: &RemapRule) -> Result<Rule, String> {
     if r.from.trim().is_empty() {
         return Err("元キーが未入力です".into());
     }
-    if r.to.trim().is_empty() {
-        return Err("割り当て先が未入力です".into());
-    }
     let from = keys::parse_combo(&r.from, true)?;
-    let out = if r.to.trim().eq_ignore_ascii_case(keys::DISABLED) {
+    // An empty target swallows the key, like an empty hotkey means "none".
+    let out = if r.to.trim().is_empty() {
         None
     } else {
         let to = keys::parse_combo(&r.to, false)?;
@@ -496,7 +494,7 @@ mod tests {
 
     #[test]
     fn disabled_and_errors() {
-        let mut e = engine(&[("Henkan+Q", "Disabled")]);
+        let mut e = engine(&[("Henkan+Q", "")]);
         e.handle(HENKAN, true);
         assert_eq!(e.handle(0x51, true), Some(vec![]));
         assert_eq!(e.handle(0x51, false), Some(vec![]));

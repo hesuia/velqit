@@ -1,5 +1,5 @@
 import { LineEdit, ComboBox, TextEdit, Palette } from "std-widgets.slint";
-import { Btn, Shell, ListItem, NavScope, Dim, ConfirmButton, Chip, EmptyState, ItemList } from "common.slint";
+import { Btn, Shell, ListItem, Tone, NavScope, Dim, ConfirmButton, Chip, EmptyState, ItemList } from "common.slint";
 
 export global Notes {
     in property <[ListItem]> rows;
@@ -73,7 +73,18 @@ export component NotesTab inherits HorizontalLayout {
             model: Notes.rows;
             selected: Notes.selected;
             vertical-stretch: 1;
+            menu-a: [{ id: 0, label: "別ウィンドウで開く" }, { id: 1, label: "本文をコピー" }];
+            menu-b: [{ id: 2, label: "@pin" }];
+            menu-c: [{ id: 9, label: "削除" }];
             clicked(i) => { search.focus(); Notes.row-clicked(i); }
+            double-clicked(i) => { Notes.row-clicked(i); Notes.open-window(); }
+            menu-action(i, id) => {
+                Notes.row-clicked(i);
+                if id == 0 { Notes.open-window(); }
+                else if id == 1 { Notes.copy-body(); }
+                else if id == 2 { Notes.toggle-pin(); }
+                else if id == 9 { Notes.delete-note(); }
+            }
         }
         }
     }
@@ -103,7 +114,7 @@ export component NotesTab inherits HorizontalLayout {
                 ConfirmButton { text: "削除"; key: Notes.select-key; confirmed => { Notes.delete-note(); } }
             }
             Dim { text: Notes.meta; }
-            if Notes.expire-warn != "": Text { text: Notes.expire-warn; font-size: 12px; color: #e0a030; wrap: word-wrap; }
+            if Notes.expire-warn != "": Text { text: Notes.expire-warn; font-size: 12px; color: Tone.warn; wrap: word-wrap; }
             body-edit := TextEdit {
                 text <=> Notes.body;
                 placeholder-text: "ここにメモを書く…";
