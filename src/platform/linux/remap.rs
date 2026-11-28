@@ -18,7 +18,7 @@ use std::collections::HashSet;
 use std::fs::File;
 use std::io::Read;
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
@@ -156,7 +156,7 @@ impl Ctx {
         let mut added = 0;
         let mut error = None;
         for (path, device) in evdev::enumerate() {
-            if !is_keyboard(&device) || lock(&self.active).contains(&path) {
+            if !is_keyboard(&path, &device) || lock(&self.active).contains(&path) {
                 continue;
             }
             match self.attach(path, device) {
@@ -369,6 +369,9 @@ fn start(shared: &Arc<Shared>) -> Result<Running, String> {
     let (added, error) = ctx.scan();
     if added == 0 {
         let message = match error {
+            Some(e) if e.raw_os_error() == Some(libc::EBUSY) => {
+                format!("キーボードを占有できません ({e}): 他のキーリマップツール(xremap, keyd など)が使用中です")
+            }
             Some(e) => format!("キーボードを占有できません ({e}): {PERMISSION_HINT}"),
             None => format!("キーボードデバイスを開けません: {PERMISSION_HINT}"),
         };
@@ -380,8 +383,17 @@ fn start(shared: &Arc<Shared>) -> Result<Running, String> {
     Ok(Running { ctx, watcher })
 }
 
-fn is_keyboard(dev: &Device) -> bool {
-    dev.name() != Some(VIRTUAL_NAME) && dev.supported_keys().is_some_and(|k| k.contains(KeyCode::KEY_A) && k.contains(KeyCode::KEY_ENTER))
+/// A physical keyboard. Virtual devices (uinput, e.g. the output of xremap or keyd, and our
+/// own) are left alone: grabbing another remapper's output while it grabs ours sends every key
+/// round in a loop between the two, which leaves the keyboard dead or repeating a key.
+fn is_keyboard(path: &Path, dev: &Device) -> bool {
+    dev.name() != Some(VIRTUAL_NAME) && !is_virtual(path) && dev.supported_keys().is_some_and(|k| k.contains(KeyCode::KEY_A) && k.contains(KeyCode::KEY_ENTER))
+}
+
+/// Whether the device node `/dev/input/eventN` belongs to a virtual (software) input device.
+fn is_virtual(path: &Path) -> bool {
+    let Some(name) = path.file_name() else { return false };
+    std::fs::canonicalize(Path::new("/sys/class/input").join(name)).is_ok_and(|p| p.starts_with("/sys/devices/virtual"))
 }
 
 /// Grabs `dev` unless one of its keys is down; returns whether it did.
