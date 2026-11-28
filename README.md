@@ -22,6 +22,12 @@
 
 ## ビルド
 
+初回のみ、Slint のパッチを当てます（`vendor/` に i-slint-core を取得してパッチを当てる。git では管理しません）:
+
+```
+scripts/apply-slint-patch.sh
+```
+
 Windows 上:
 
 ```
@@ -112,3 +118,10 @@ cargo build --release
 ```
 
 fontconfig の開発パッケージ（例: `libfontconfig1-dev`）と C コンパイラが必要です。
+
+## ライセンス
+
+[GPL-3.0](LICENSE)（GPL-3.0-only）。
+
+- UI ツールキットの [Slint](https://slint.dev/) は GPL-3.0 のもとで使っています。`patches/` のパッチは Slint（i-slint-core）への変更で、同じく GPL-3.0 です。
+- 依存クレートのライセンスは、配布物に同梱の `THIRD-PARTY-LICENSES.html` にまとめています（`cargo about generate about.hbs -o THIRD-PARTY-LICENSES.html` で生成）。

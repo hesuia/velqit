@@ -1,0 +1,77 @@
+name: CI
+
+on:
+  push:
+    branches: [dev, main]
+    tags: ["v*"]
+  pull_request:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
+
+env:
+  CARGO_TERM_COLOR: always
+  WIN: x86_64-pc-windows-gnu
+
+jobs:
+  check:
+    # 24.04 so that the Linux release binary needs glibc 2.39 at most (see README).
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+          targets: ${{ env.WIN }}
+      - name: Install system packages
+        # mingw: linker and windres (embed-resource) for the Windows target; fontconfig: fontique on Linux.
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends gcc-mingw-w64-x86-64 libfontconfig1-dev
+      - name: Patch i-slint-core
+        run: scripts/apply-slint-patch.sh
+      - uses: Swatinem/rust-cache@v2
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-deny
+      - run: cargo fmt --check
+      - run: cargo deny check licenses
+      - run: cargo clippy -- -D warnings
+      - run: cargo clippy --target $WIN -- -D warnings
+      - run: cargo test
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: check
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ env.WIN }}
+      - name: Install system packages
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends gcc-mingw-w64-x86-64 libfontconfig1-dev
+      - name: Patch i-slint-core
+        run: scripts/apply-slint-patch.sh
+      - uses: Swatinem/rust-cache@v2
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-about
+      - name: Build
+        run: |
+          cargo build --release --target $WIN
+          cargo build --release
+      - name: Package
+        run: |
+          cargo about generate about.hbs -o THIRD-PARTY-LICENSES.html
+          name=velqit-$GITHUB_REF_NAME
+          mkdir -p dist/win dist/linux
+          cp target/$WIN/release/velqit.exe LICENSE THIRD-PARTY-LICENSES.html README.md dist/win/
+          cp target/release/velqit LICENSE THIRD-PARTY-LICENSES.html README.md dist/linux/
+          (cd dist/win && zip -q ../$name-windows-x86_64.zip *)
+          tar -czf dist/$name-linux-x86_64.tar.gz -C dist/linux .
+      - name: Create release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "$GITHUB_REF_NAME" dist/*.zip dist/*.tar.gz --generate-notes --verify-tag
