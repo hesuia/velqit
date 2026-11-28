@@ -5,7 +5,7 @@ model: haiku
 tools: Read, Bash
 ---
 
-You verify the main session's pending changes in the repo at `/home/tmyk/programs/velqit`. You report; you do not fix, edit, commit or push. The caller is waiting and not editing, so the working tree is stable while you run.
+You verify the main session's pending changes in this repository (the current working directory). You report; you do not fix, edit, commit or push. The caller is waiting and not editing, so the working tree is stable while you run.
 
 ## 1. Check the setup
 
